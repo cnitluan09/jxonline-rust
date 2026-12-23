@@ -37,7 +37,7 @@ Không sửa nhân vật đã lưu: ai đã có các skill này thì vẫn giữ
 - Nhận task bằng commit owner và push lên fork trước khi triển khai; draft PR gửi vào repo gốc.
 - Đã được phép ẩn và chặn cấp 120 riêng cho Nga My trên Thẻ Admin; giữ nguyên các phái khác.
 - `sect_skill_list` của ba tên `峨嵋派`, `emei`, `ngami` còn 18 kỹ năng: đến 9x và Khinh Công `210`.
-- Thẻ Admin không hiện nút 120 cho Nga My, không cấp `712` qua mở khóa toàn bộ và từ chối callback 120 cũ sau khi đổi phái.
+- Thẻ Admin không hiện nút 120 cho Nga My, không cấp `712` qua mở khóa toàn bộ và từ chối callback 120 cũ sau khi đổi phái. Giữ nguyên việc chặn 120 của Thiên Nhẫn đã có trên `main` qua task `u33b`.
 - Đối chiếu bản client SHXT của `script/global/skills_table.lua`: không có bốn kỹ năng đời sau;
   `332` được khôi phục khi task tạm `20 = 332`. Không thay quy tắc cấp của các kỹ năng SHXT trong runtime.
 - Cần đọc cùng file phía server vì bản runtime 6.0 có bốn nhánh cấp bổ sung và bảng hỗ trợ không có trong client SHXT.
@@ -60,8 +60,9 @@ python3 scripts/sync_emei_shxt.py data/server --check
 
 Kết quả kiểm chứng:
 
-- `cargo test -p gameserver`: 217 test đạt, 0 lỗi, không bỏ qua test; gồm bốn test `vuwa`.
+- `cargo test -p gameserver`: 221 test đạt, 0 lỗi, không bỏ qua test; gồm bốn test `vuwa`.
 - `python3 -m unittest discover -s scripts -p 'test_sync_emei_shxt.py'`: tám test đạt.
+- `python3 -m unittest discover -s scripts -p 'test_sync_*shxt.py'`: 15 test đạt, gồm cả bảy test đồng bộ Thiên Nhẫn từ `u33b`.
 - `python3 scripts/sync_emei_shxt.py data/server --check`: 0 file cần sửa sau khi áp dụng.
 - `git diff --check`: đạt.
 

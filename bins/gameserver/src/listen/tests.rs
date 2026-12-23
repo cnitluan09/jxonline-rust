@@ -1519,12 +1519,91 @@ fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
 }
 
 #[test]
+fn admin_card_tianren_stops_at_shxt_90_u33b() {
+    // Include 715 deliberately: rejecting it must not depend on the installed era's tables.
+    let path = std::env::temp_dir().join(format!("jx-u33b-{}", std::process::id()));
+    std::fs::create_dir_all(path.join("settings")).unwrap();
+    let expected = crate::player::sect_skill_list("tianren");
+    let mut table = String::from("SkillId\tMaxLevel\n");
+    for id in expected.iter().copied().chain([715, 339, 342, 302, 351, 710]) {
+        table.push_str(&format!("{id}\t20\n"));
+    }
+    std::fs::write(path.join("settings/skills.txt"), table).unwrap();
+    let mut world = world_with_role_from_root("u33b", DataRoot::open(&path).unwrap());
+    assert!(world.player_tables.skill_def(715).is_some());
+    world.admin_card_accounts.insert("u33b".into());
+    let card_uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("u33b").unwrap().role.as_mut().unwrap();
+        assert!(crate::admin_card::issue(role, &world, "u33b"));
+        role.stats.bag.iter().find(|item| crate::admin_card::is_card(item)).unwrap().uid
+    };
+    let run = |line: &str| command(line, &mut Some("u33b".into()), 1, &world);
+    let use_card = format!("useitem {card_uid}");
+    for faction in ["天忍教", "tianren", "thiennhan"] {
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("u33b").unwrap().role.as_mut().unwrap();
+            role.stats.faction = faction.into();
+            role.stats.skills.clear();
+        }
+        assert!(!run(&use_card).contains("120"));
+        let menu = run("choose 0");
+        assert!(menu.contains("Kỹ năng 90 — cấp 1"));
+        assert!(menu.contains("Kỹ năng 90 — cấp tối đa"));
+        assert!(!menu.contains("120"));
+        assert!(run("choose 0").contains("skill 361 1"));
+        run(&use_card);
+        run("choose 0");
+        assert!(run("choose 1").contains("skill 391 20"));
+        run(&use_card);
+        assert!(run("choose 8").contains("Đã mở khóa"));
+        let accounts = world.accounts.lock().unwrap();
+        let stats = &accounts["u33b"].role.as_ref().unwrap().stats;
+        assert_eq!(stats.have_magic(715), -1);
+        for &id in expected.iter().filter(|&&id| id != 210) {
+            assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
+        }
+        assert_eq!(stats.skills.len(), expected.len() - 1);
+        // The normal addskill command cannot unlock a skill absent from the skillbook.
+        drop(accounts);
+        assert_eq!(run("addskill 715"), "fail not_learned\n");
+    }
+    // Keep another school's menu and grants intact; then replay its 120 dialog after
+    // switching to Tian Ren to exercise the server guard as well as the hidden options.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+    }
+    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
+    assert!(run("choose 0").contains("Kỹ năng 120"));
+    assert!(run("choose 2").contains("skill 710 1"));
+    for max_choice in [2, 3] {
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+        }
+        run(&use_card);
+        run("choose 0");
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tianren".into();
+        }
+        assert!(run(&format!("choose {max_choice}")).contains("chỉ mở kỹ năng đến cấp 90"));
+        let accounts = world.accounts.lock().unwrap();
+        assert_eq!(accounts["u33b"].role.as_ref().unwrap().stats.have_magic(715), -1);
+    }
+    drop(world);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     let path = std::env::temp_dir().join(format!("jx-vuwa-admin-{}", std::process::id()));
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let other_schools = [
-        ("shaolin", 709), ("tianwang", 708), ("tangmen", 710), ("wudu", 711),
-        ("cuiyan", 713), ("gaibang", 714), ("tianren", 715), ("wudang", 716), ("kunlun", 717),
+        ("shaolin", Some(709)), ("tianwang", Some(708)), ("tangmen", Some(710)), ("wudu", Some(711)),
+        ("cuiyan", Some(713)), ("gaibang", Some(714)), ("tianren", None), ("wudang", Some(716)), ("kunlun", Some(717)),
     ];
     let mut table = String::from("SkillId\tMaxLevel\n");
     for faction in other_schools.iter().map(|&(faction, _)| faction).chain(["emei"]) {
@@ -1532,7 +1611,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
             table.push_str(&format!("{id}\t20\n"));
         }
     }
-    for id in [712, 1061, 1062, 1114] {
+    for id in [712, 1061, 1062, 1114, 715] {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
@@ -1577,9 +1656,17 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     }
     for (faction, skill_120) in other_schools {
         set_faction(faction);
-        assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
-        assert!(run("choose 0").contains("Kỹ năng 120 — cấp tối đa"));
-        assert!(run("choose 3").contains(&format!("skill {skill_120} 20")), "{faction}");
+        let main_menu = run(&use_card);
+        let skill_menu = run("choose 0");
+        if let Some(skill_120) = skill_120 {
+            assert!(main_menu.contains("Kỹ năng 90 và 120"));
+            assert!(skill_menu.contains("Kỹ năng 120 — cấp tối đa"));
+            assert!(run("choose 3").contains(&format!("skill {skill_120} 20")), "{faction}");
+        } else {
+            // u33b on main already blocks 120 for Tian Ren; preserve that behavior.
+            assert!(!main_menu.contains("120"));
+            assert!(!skill_menu.contains("120"));
+        }
         run(&use_card);
         run("choose 8");
         let accounts = world.accounts.lock().unwrap();
@@ -1588,6 +1675,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
             assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
         }
         assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1);
+        if faction == "tianren" { assert_eq!(stats.have_magic(715), -1); }
     }
     // A dialog built before the faction changes cannot bypass the missing 120 entry.
     for choice in [2, 3] {

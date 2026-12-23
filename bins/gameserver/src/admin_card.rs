@@ -18,7 +18,7 @@ const SECT_SKILLS: [(&[u16], Option<u16>); 10] = [
     (&[328, 380, 332], None), // Nga My: SHXT không có kỹ năng 120.
     (&[336, 337], Some(713)),
     (&[357, 359], Some(714)),
-    (&[361, 362, 391], Some(715)),
+    (&[361, 362, 391], None), // Thiên Nhẫn: SHXT không có kỹ năng 120.
     (&[365, 368], Some(716)),
     (&[372, 375, 394], Some(717)),
 ];
