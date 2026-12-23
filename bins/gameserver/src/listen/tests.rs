@@ -727,12 +727,16 @@ fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
 fn world_with_role(acct: &str) -> Option<World> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).ok()?;
+    Some(world_with_role_from_root(acct, root))
+}
+
+fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     let player_tables = PlayerTables::load(&root);
     let item_catalog = ItemCatalog::load(&root);
     let data = jx_role::starter_role_data(acct, "Tester", 1, 0, 53);
     let role = Role::from_role_data(&data, &player_tables, &item_catalog, &HashMap::new(), (53, 1, 1));
     let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
-    Some(World {
+    World {
         accounts: Mutex::new(HashMap::from([(acct.to_string(), account)])),
         admin_card_accounts: Default::default(),
         spawn_world: 53,
@@ -771,7 +775,7 @@ fn world_with_role(acct: &str) -> Option<World> {
         trap_scripts: HashMap::new(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
-    })
+    }
 }
 
 fn add_role(world: &World, acct: &str, faction: &str) {
@@ -1512,4 +1516,111 @@ fn check_beyond_region_drops_out_of_bounds_missiles_nf3h() {
         !is_in_loaded_region(&world.obstacles, 53, px + 512 * 100, py + 1024 * 100),
         "far out-of-bounds position must fail CheckBeyondRegion"
     );
+}
+
+#[test]
+fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
+    let path = std::env::temp_dir().join(format!("jx-vuwa-admin-{}", std::process::id()));
+    std::fs::create_dir_all(path.join("settings")).unwrap();
+    let other_schools = [
+        ("shaolin", 709), ("tianwang", 708), ("tangmen", 710), ("wudu", 711),
+        ("cuiyan", 713), ("gaibang", 714), ("tianren", 715), ("wudang", 716), ("kunlun", 717),
+    ];
+    let mut table = String::from("SkillId\tMaxLevel\n");
+    for faction in other_schools.iter().map(|&(faction, _)| faction).chain(["emei"]) {
+        for id in crate::player::sect_skill_list(faction) {
+            table.push_str(&format!("{id}\t20\n"));
+        }
+    }
+    for id in [712, 1061, 1062, 1114] {
+        table.push_str(&format!("{id}\t20\n"));
+    }
+    std::fs::write(path.join("settings/skills.txt"), table).unwrap();
+    let mut world = world_with_role_from_root("vuwa", DataRoot::open(&path).unwrap());
+    world.admin_card_accounts.insert("vuwa".into());
+    let card_uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("vuwa").unwrap().role.as_mut().unwrap();
+        assert!(crate::admin_card::issue(role, &world, "vuwa"));
+        role.stats.bag.iter().find(|item| crate::admin_card::is_card(item)).unwrap().uid
+    };
+    let set_faction = |faction: &str| {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("vuwa").unwrap().role.as_mut().unwrap();
+        role.stats.faction = faction.into();
+        role.stats.skills.clear();
+    };
+    let run = |line: &str| command(line, &mut Some("vuwa".into()), 1, &world);
+    let use_card = format!("useitem {card_uid}");
+    for faction in ["峨嵋派", "emei", "ngami"] {
+        set_faction(faction);
+        assert!(!run(&use_card).contains("120"));
+        let menu = run("choose 0");
+        assert!(menu.contains("Kỹ năng 90 — cấp 1"));
+        assert!(menu.contains("Kỹ năng 90 — cấp tối đa"));
+        assert!(!menu.contains("120"));
+        assert!(run("choose 0").contains("skill 328 1"));
+        run(&use_card);
+        run("choose 0");
+        assert!(run("choose 1").contains("skill 332 20"));
+        run(&use_card);
+        assert!(run("choose 8").contains("Đã mở khóa"));
+        let accounts = world.accounts.lock().unwrap();
+        let stats = &accounts["vuwa"].role.as_ref().unwrap().stats;
+        for id in [712, 1061, 1062, 1114] {
+            assert_eq!(stats.have_magic(id), -1, "{faction}: {id}");
+        }
+        for &id in crate::player::sect_skill_list(faction).iter().filter(|&&id| id != 210) {
+            assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
+        }
+        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1);
+    }
+    for (faction, skill_120) in other_schools {
+        set_faction(faction);
+        assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
+        assert!(run("choose 0").contains("Kỹ năng 120 — cấp tối đa"));
+        assert!(run("choose 3").contains(&format!("skill {skill_120} 20")), "{faction}");
+        run(&use_card);
+        run("choose 8");
+        let accounts = world.accounts.lock().unwrap();
+        let stats = &accounts["vuwa"].role.as_ref().unwrap().stats;
+        for &id in crate::player::sect_skill_list(faction).iter().filter(|&&id| id != 210) {
+            assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
+        }
+        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1);
+    }
+    // A dialog built before the faction changes cannot bypass the missing 120 entry.
+    for choice in [2, 3] {
+        set_faction("tangmen");
+        run(&use_card);
+        run("choose 0");
+        set_faction("emei");
+        assert!(run(&format!("choose {choice}")).contains("chỉ mở kỹ năng đến cấp 90"));
+    }
+    // Previously saved later-era skills keep their exact levels and still round-trip.
+    set_faction("emei");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("vuwa").unwrap().role.as_mut().unwrap();
+        for id in [712, 1061, 1062, 1114] { role.stats.learn_magic(id, 3); }
+    }
+    run(&use_card);
+    run("choose 8");
+    run(&use_card);
+    run("choose 0");
+    run("choose 1");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["vuwa"].role.as_ref().unwrap();
+        let saved = role.to_role_data("vuwa");
+        let restored = Role::from_role_data(
+            &saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1),
+        );
+        for id in [712, 1061, 1062, 1114] {
+            assert_eq!(role.stats.have_magic(id), 3);
+            assert_eq!(restored.stats.have_magic(id), 3);
+        }
+    }
+    drop(world);
+    std::fs::remove_dir_all(path).unwrap();
 }
