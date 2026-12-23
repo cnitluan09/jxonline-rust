@@ -36,6 +36,15 @@ class TianrenSyncTest(unittest.TestCase):
                 self.assertEqual(patched(relative, original), expected)
                 self.assertEqual(patched(relative, expected), expected)
 
+    def test_original_parenthesized_grant_with_comment_keeps_following_code(self):
+        original = (
+            b"\tif (HaveMagic(715) <= 0) then AddMagic(715,20) end\t-- skill 120\r\n"
+            b"\tAddMagic(361,1)\r\n"
+        )
+        self.assertEqual(
+            patched("script/global/skills_table.lua", original), b"\tAddMagic(361,1)\r\n"
+        )
+
     def test_book_guard_preserves_crlf_and_bom(self):
         original = b"\xef\xbb\xbf-- book\r\nfunction main(idxItem)\r\nend\r\n"
         updated = patched(BOOK, original)
@@ -61,6 +70,27 @@ class TianrenSyncTest(unittest.TestCase):
             gm.unlink()
             sync(root)
             self.assertEqual(sync(root), [])
+
+    def test_unknown_trailing_code_is_rejected_without_deleting_other_grants(self):
+        samples = {
+            "script/global/skills_table.lua":
+                b"if HaveMagic(715) <= 0 then AddMagic(715,20) end; AddMagic(361,1)\n",
+            "script/gmscript.lua": b"{715,20}, {361,20},\n",
+            "script/tagnewplayer/skillid.lua": b"{nID = 715}, {nID = 361}\n",
+            "script/misc/daiyitoushi/toushi_head.lua": b"{715, 1}, {361, 1}\n",
+        }
+        for relative, original in samples.items():
+            with self.subTest(relative=relative), self.assertRaises(ValueError):
+                patched(relative, original)
+
+    def test_book_comment_or_misplaced_guard_is_not_an_entry_point(self):
+        from sync_tianren_shxt import BOOK_GUARD
+        for original in [
+            b"-- function main(idxItem)\nfunction main(other)\nend\n",
+            b"function other()\n" + BOOK_GUARD + b"end\nfunction main(idxItem)\nend\n",
+        ]:
+            with self.subTest(original=original), self.assertRaises(ValueError):
+                patched(BOOK, original)
 
     def test_missing_runtime_data_fails_clearly(self):
         with tempfile.TemporaryDirectory() as temporary:

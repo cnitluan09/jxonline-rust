@@ -22,7 +22,7 @@ Trong `bins/gameserver/src/player.rs`, danh sách kỹ năng môn phái Thiên N
 ## Hoàn thành khi
 
 - [x] Không còn `715` trong danh sách kỹ năng Thiên Nhẫn.
-- [x] Có test xác nhận, `cargo test -p gameserver` đạt (214 test, 0 lỗi).
+- [x] Có test xác nhận, `cargo test -p gameserver` đạt (215 test, 0 lỗi).
 
 ## Triển khai và kiểm chứng
 
@@ -43,14 +43,14 @@ Trong `bins/gameserver/src/player.rs`, danh sách kỹ năng môn phái Thiên N
   không xóa định nghĩa hoặc kỹ năng của nhân vật đã lưu. Không thay thuật toán học kỹ năng hay Lua VM.
 - Test hồi quy độc lập dữ liệu kiểm tra ba tên môn phái, menu/cấp 9x/mở khóa của Thẻ Admin,
   callback cũ, lệnh `addskill` khi chưa học, và việc cấp 120 của phái khác vẫn như trước.
-- Test Lua VM trên dữ liệu runtime kiểm tra `add_tr(90)`, `HoTroSkill` và sách nhiệm vụ 120.
+- Test Lua VM trên script client SHXT gốc và dữ liệu runtime kiểm tra `add_tr(90)`, `HoTroSkill` khi có và sách nhiệm vụ 120. Thiết lập biến task tạm `20 = 391` cho nhánh khôi phục kỹ năng của SHXT.
 - Test Python kiểm tra các dạng bản vá, BOM/CRLF, chạy lại không đổi, `--check`,
-  và từ chối dạng dữ liệu lạ trước khi ghi.
+  và từ chối dạng dữ liệu lạ trước khi ghi. Bao gồm trường hợp lệnh/phần tử khác nằm cùng dòng với `715`, khai báo `main` trong comment và điều kiện từ chối sách nằm sai vị trí.
 
 Kết quả kiểm chứng cuối:
 
-- `cargo test -p gameserver`: 214 test đạt, 0 lỗi, không bỏ qua test.
-- `python3 -m unittest discover -s scripts -p 'test_sync_tianren_shxt.py'`: 4 test đạt.
+- `cargo test -p gameserver`: 215 test đạt, 0 lỗi, không bỏ qua test.
+- `python3 -m unittest discover -s scripts -p 'test_sync_tianren_shxt.py'`: 7 test đạt.
 - `python3 scripts/sync_tianren_shxt.py data/server --check`: 0 file cần sửa.
 - `git diff --check`: đạt.
 

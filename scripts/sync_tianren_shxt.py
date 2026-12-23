@@ -12,13 +12,21 @@ import re
 
 # Chỉ sửa các danh sách cấp kỹ năng đã kiểm tra; không thay mọi số 715
 # vì cùng mã này còn được dùng cho NPC và vật phẩm.
+LINE_END = rb"[ \t]*(?:--[^\r\n]*)?(?:\r?\n|$)"
+GRANT_CONDITION = (
+    rb"(?:\(HaveMagic\(715\)[ \t]*<=[ \t]*0\)|HaveMagic\(715\)[ \t]*<=[ \t]*0)"
+)
 PATCHES = {
     "script/global/skills_table.lua": [
-        (rb"(?m)^[ \t]*if[^\r\n]*AddMagic\(715\s*[,\)][^\r\n]*(?:\r?\n|$)", b""),
+        (
+            rb"(?m)^[ \t]*if[ \t]+" + GRANT_CONDITION
+            + rb"[ \t]+then[ \t]+AddMagic\(715,[ \t]*20\)[ \t]+end" + LINE_END,
+            b"",
+        ),
         (rb"(\[9\]\s*=\s*\{361,362,391),715(\})", rb"\1\2"),
     ],
     "script/gmscript.lua": [
-        (rb"(?m)^[ \t]*\{715,\s*20\},[^\r\n]*(?:\r?\n|$)", b""),
+        (rb"(?m)^[ \t]*\{715,[ \t]*20\}," + LINE_END, b""),
     ],
     "script/global/general/lenhbaitanthu.lua": [
         (rb"(tbSkill\s*=\s*\{361,\s*362),\s*715(\})", rb"\1\2"),
@@ -30,10 +38,10 @@ PATCHES = {
         (rb"(tbSkill12x\s*=\s*\{)715(\})", rb"\1\2"),
     ],
     "script/tagnewplayer/skillid.lua": [
-        (rb"(?m)^[ \t]*\{nID\s*=\s*715\}[^\r\n]*(?:\r?\n|$)", b""),
+        (rb"(?m)^[ \t]*\{nID[ \t]*=[ \t]*715\}" + LINE_END, b""),
     ],
     "script/misc/daiyitoushi/toushi_head.lua": [
-        (rb"(?m)^[ \t]*\{715,\s*1\}[^\r\n]*(?:\r?\n|$)", b""),
+        (rb"(?m)^[ \t]*\{715,[ \t]*1\}" + LINE_END, b""),
     ],
 }
 BOOK = "script/task/lv120skill/item/lv120skillbook.lua"
@@ -55,14 +63,14 @@ def patched(relative: str, content: bytes) -> bytes:
     if relative == BOOK:
         newline = b"\r\n" if b"\r\n" in content else b"\n"
         guard = BOOK_GUARD.replace(b"\n", newline)
-        if guard not in content:
-            result, count = re.subn(
-                rb"(function main\(idxItem\)\r?\n)",
-                lambda match: match[1] + guard,
-                content,
-            )
-            if count != 1:
-                raise ValueError(f"{relative}: không tìm thấy main(idxItem); không ghi")
+        entries = list(re.finditer(rb"(?m)^[ \t]*function main\(idxItem\)[ \t]*\r?\n", content))
+        if len(entries) != 1:
+            raise ValueError(f"{relative}: không tìm thấy duy nhất main(idxItem); không ghi")
+        entry_end = entries[0].end()
+        if not content[entry_end:].startswith(guard):
+            if guard in content:
+                raise ValueError(f"{relative}: guard nằm ngoài đầu main(idxItem); không ghi")
+            result = content[:entry_end] + guard + content[entry_end:]
     return bom + result
 
 
