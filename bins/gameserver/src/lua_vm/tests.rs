@@ -2125,3 +2125,55 @@ end
         ctx.outcome.messages
     );
 }
+
+#[test]
+fn tianren_lua_grants_stop_before_715_u33b() {
+    let Some(root) = server_data() else { return };
+    if !root.exists(r"\script\global\skills_table.lua") {
+        return;
+    }
+    let tables = PlayerTables::load(&root);
+    for (function, argument) in [("add_tr", Some(90)), ("HoTroSkill", None)] {
+        let mut player = ScriptPlayerView {
+            team: Default::default(),
+            world: 53,
+            x: 0,
+            y: 0,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        player.stats.faction = "tianren".into();
+        let result = if let Some(argument) = argument {
+            run_script_with_arg(
+                &root, &tables, &HashMap::new(), r"\script\global\skills_table.lua",
+                function, argument, &mut player,
+            )
+        } else {
+            run_script(
+                &root, &tables, &HashMap::new(), r"\script\global\skills_table.lua",
+                function, &mut player,
+            )
+        };
+        result.unwrap_or_else(|error| panic!("{function}: {error}"));
+        assert_eq!(player.stats.have_magic(715), -1, "{function}");
+        for id in [135, 145, 150, 361, 362, 391] {
+            assert!(player.stats.have_magic(id) >= 0, "{function}: missing {id}");
+        }
+    }
+    // The 120 quest book must refuse Tian Ren before consuming the book or teaching it.
+    let book = r"\script\task\lv120skill\item\lv120skillbook.lua";
+    if root.exists(book) {
+        let mut player = ScriptPlayerView {
+            team: Default::default(), world: 53, x: 0, y: 0,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        player.stats.faction = "tianren".into();
+        player.stats.level = 120;
+        let outcome = run_script_with_arg(
+            &root, &tables, &HashMap::new(), book, "main", 1, &mut player,
+        ).unwrap();
+        assert_eq!(outcome.return_int, Some(1), "the book remains unused");
+        assert!(!outcome.skills_changed);
+        assert_eq!(player.stats.have_magic(715), -1);
+        assert_eq!(player.stats.tasks.get(&2463).copied().unwrap_or(0), 0);
+    }
+}
