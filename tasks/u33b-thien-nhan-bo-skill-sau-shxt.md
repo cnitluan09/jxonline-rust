@@ -4,7 +4,7 @@ type: task
 priority: 2
 parent: yveq
 deps: []
-owner:
+owner: cnitluan09
 ---
 
 # [Kỹ năng] Thiên Nhẫn: bỏ skill sau SHXT (715)
