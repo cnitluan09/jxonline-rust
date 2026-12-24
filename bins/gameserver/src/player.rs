@@ -5873,6 +5873,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn phien_vu_attributes_apply_only_while_mounted() {
         let Some(tables) = load_tables() else { return };
         let mut st = CharacterStats::new_wood(&tables);

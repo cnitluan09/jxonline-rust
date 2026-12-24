@@ -3966,6 +3966,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn hydrate_empty_phien_vu_restores_only_the_exact_horse_template() {
         let Some(root) = server_data() else { return };
         let cat = ItemCatalog::load(&root);
