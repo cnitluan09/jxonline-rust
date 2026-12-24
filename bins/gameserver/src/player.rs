@@ -5899,6 +5899,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn new_magic_attrib_codes_parse_and_apply() {
         let Some(tables) = load_tables() else { return };
         let mut st = CharacterStats::new_wood(&tables);
