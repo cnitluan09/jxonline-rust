@@ -14,6 +14,10 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
             table.push_str(&format!("{id}\t20\n"));
         }
     }
+    // `admin_card.rs` still exposes 120 for cuiyan/wudang while `sect_skill_list` dropped them.
+    for id in [713u16, 716] {
+        table.push_str(&format!("{id}\t20\n"));
+    }
     for id in [712, 1061, 1062, 1114, 715] {
         table.push_str(&format!("{id}\t20\n"));
     }
@@ -34,6 +38,13 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     };
     let run = |line: &str| command(line, &mut Some("vuwa".into()), 1, &world);
     let use_card = format!("useitem {card_uid}");
+    let unlock = || {
+        let menu = run(&use_card);
+        let option = menu.lines().find(|line| line.ends_with(" Mở khóa toàn bộ kỹ năng"))
+            .expect("mục mở khóa kỹ năng");
+        let index = option.split_whitespace().nth(1).unwrap();
+        run(&format!("choose {index}"))
+    };
     for faction in ["峨嵋派", "emei", "ngami"] {
         set_faction(faction);
         assert!(!run(&use_card).contains("120"));
@@ -46,7 +57,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
         run("choose 0");
         assert!(run("choose 1").contains("skill 332 20"));
         run(&use_card);
-        assert!(run("choose 8").contains("Đã mở khóa"));
+        assert!(unlock().contains("Đã mở khóa"));
         let accounts = world.accounts.lock().unwrap();
         let stats = &accounts["vuwa"].role.as_ref().unwrap().stats;
         for id in [712, 1061, 1062, 1114] {
@@ -71,13 +82,16 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
             assert!(!skill_menu.contains("120"));
         }
         run(&use_card);
-        run("choose 8");
+        unlock();
         let accounts = world.accounts.lock().unwrap();
         let stats = &accounts["vuwa"].role.as_ref().unwrap().stats;
         for &id in crate::player::sect_skill_list(faction).iter().filter(|&&id| id != 210) {
             assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
         }
-        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1);
+        let extra = usize::from(
+            skill_120.is_some_and(|id| !crate::player::sect_skill_list(faction).contains(&id)),
+        );
+        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1 + extra);
         if faction == "tianren" { assert_eq!(stats.have_magic(715), -1); }
     }
     // A dialog built before the faction changes cannot bypass the missing 120 entry.
@@ -96,7 +110,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
         for id in [712, 1061, 1062, 1114] { role.stats.learn_magic(id, 3); }
     }
     run(&use_card);
-    run("choose 8");
+    unlock();
     run(&use_card);
     run("choose 0");
     run("choose 1");

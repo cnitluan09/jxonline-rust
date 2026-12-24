@@ -35,6 +35,7 @@ fn assert_emei_shxt_grants_vuwa(root: &DataRoot, tables: &PlayerTables, script: 
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn emei_runtime_lua_grants_stop_at_shxt_vuwa() {
     let Some(root) = server_data() else { return };
     if !root.exists(r"\script\global\skills_table.lua") { return; }
@@ -43,6 +44,7 @@ fn emei_runtime_lua_grants_stop_at_shxt_vuwa() {
 }
 
 #[test]
+#[cfg_attr(no_client_data, ignore = "cần data/client")]
 fn emei_original_client_lua_grants_stop_at_shxt_vuwa() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
     let Ok(client) = DataRoot::open(path) else { return };
