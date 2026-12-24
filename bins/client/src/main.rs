@@ -19,6 +19,7 @@ mod inv_ui;
 mod item_face;
 mod item_hover;
 mod jx_features;
+mod ktc_ui;
 mod minimap;
 mod options;
 mod options_ui;
@@ -35,8 +36,11 @@ mod skill_ui;
 mod status_ui;
 mod shop_layout;
 mod store_box_layout;
+mod enchase_ui;
+mod trade_ui;
 mod store_box_ui;
 mod ui;
+mod server_missile;
 mod ui_manager;
 mod window_drag;
 mod vi;
@@ -176,13 +180,6 @@ pub(crate) struct Player {
 #[derive(Component)]
 struct PlayerShadow;
 
-/// Fallback sprite for boss/elite NPC auras (`p0_ui::EliteAuraAssets`).
-/// No longer drawn under players wearing Hoàng Kim gear (task `9mch`).
-pub(crate) const GOLDEN_HALO_SPR: &str = r"\spr\skill\少林\sl_07_罗汉阵.spr";
-
-#[derive(Component)]
-struct PlayerHorse;
-
 #[derive(Component)]
 struct PlayerPart(u8);
 
@@ -217,13 +214,6 @@ pub(crate) struct NpcMark {
 
 #[derive(Component)]
 struct GroundDropRoot;
-
-#[derive(Component)]
-struct GroundDropLabel {
-    id: u32,
-    is_money: bool,
-    quality: u8,
-}
 
 #[derive(Clone, Debug)]
 struct NetDrop {
@@ -381,7 +371,6 @@ struct NetRemotePlayer {
     weapon: Option<(u8, u8, i32)>,
     name: String,
     sex: i32,
-    gold: bool,
     camp: i32,
     curse_state_ids: Vec<u16>,
     dir: usize,
@@ -410,23 +399,11 @@ pub(crate) struct RemotePlayers {
     pub(crate) dead: std::collections::HashSet<u32>,
     pending_moves: Vec<(u32, Vec2, String, i32, usize)>,
     pending_jumps: Vec<(u32, JumpMotion, usize)>,
-    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2)>,
+    /// The last field is true when the server sends the missiles of the cast (`srv`).
+    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2, bool)>,
+    pub(crate) missile_ops: Vec<server_missile::MissileOp>,
     pending_mhit: Vec<(u16, Vec2)>,
     pending_leaves: Vec<u32>,
-}
-
-#[derive(Resource, Default)]
-pub(crate) struct TradeUiState {
-    pub(crate) active: bool,
-    pub(crate) id: u32,
-    pub(crate) other: String,
-    pub(crate) my_items: Vec<(u32, String)>,
-    pub(crate) their_items: Vec<(u32, String)>,
-    pub(crate) my_cash: i32,
-    pub(crate) their_cash: i32,
-    pub(crate) my_locked: bool,
-    pub(crate) their_locked: bool,
-    pub(crate) pending_invite: Option<(u32, String)>,
 }
 
 #[derive(Component)]
@@ -444,7 +421,6 @@ struct RemotePlayerMark {
     armor_gold: u16,
     weapon_gold: u16,
     sex: i32,
-    gold: bool,
     dir: usize,
     anim_t: f32,
     move_grace: f32,
@@ -468,9 +444,6 @@ struct RemotePlayerHpFill(u32);
 #[derive(Component)]
 struct RemotePlayerPart(u32, u8);
 
-#[derive(Component)]
-struct RemotePlayerAura(u32);
-
 #[derive(Clone, Debug)]
 struct NetNpc {
     id: u32,
@@ -490,7 +463,8 @@ struct NetNpc {
 
 #[derive(Clone, Debug)]
 enum CombatEvent {
-    Hit { id: u32, dmg: i32 },
+    /// `srv`: the missile that hit draws the effect itself.
+    Hit { id: u32, dmg: i32, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
     PlayerHit { npc_id: u32, dmg: i32 },
@@ -638,7 +612,6 @@ fn main() {
         .insert_resource(AnimCache::default())
         .insert_resource(NpcRegistry::default())
         .insert_resource(RemotePlayers::default())
-        .init_resource::<TradeUiState>()
         .insert_resource(npcres::NpcTables::default())
         .insert_resource(PlayerRes::default())
         .insert_resource(hud_ui::SkillCatalog::default())
@@ -730,7 +703,7 @@ fn main() {
                         jx_features::update_shop_confirm_ui,
                         jx_features::update_world_map,
                         p0_ui::handle_p0_buttons_and_keys,
-                        store_box_ui::update_store_box,
+                        (store_box_ui::update_store_box, enchase_ui::update_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>), trade_ui::update_trade, ktc_ui::update_ktc).chain(),
                         quest_ui::update_quest_input,
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
@@ -765,9 +738,10 @@ fn main() {
                         hud_ui::sync_status_panel,
                         status_ui::sync_status_window,
                         skill_ui::sync_skill_ui,
-                        skill_tooltip::sync_skill_tooltip,
                         inv_ui::sync_inventory_ui,
                         store_box_ui::sync_store_box,
+                        enchase_ui::sync_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>),
+                        (trade_ui::sync_trade, ktc_ui::sync_ktc),
                         item_hover::sync_carried_item,
                         item_hover::sync_item_hover,
                     )
@@ -791,6 +765,7 @@ fn main() {
                 (
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
+                    server_missile::tick_server_missiles,
                     jx_features::tick_player_buff_effects,
                     jx_features::tick_npc_curse_effects,
                 )
@@ -830,6 +805,7 @@ fn setup(
     let shop_catalog = jx_features::ShopCatalog::load(&files, &potion_catalog);
     commands.insert_resource(potion_catalog);
     commands.insert_resource(item_hover::ItemStories::load(&files));
+    commands.insert_resource(skill_tooltip::SkillTexts::load(&files));
     commands.insert_resource(shop_catalog);
     commands.insert_resource(jx_features::MissleCatalog::load(&files));
     commands.insert_resource(jx_features::StateGraphicCatalog::load(&files));
@@ -896,6 +872,7 @@ fn spawn_net_reader(
                         || l.starts_with("eq ")
                         || l.starts_with("bag ")
                         || l == "inv_end"
+                        || l.starts_with("skill_bonus ")
                         || l.starts_with("stat ")
                         || l.starts_with("skill ")
                         || l == "skills_end"
@@ -921,6 +898,8 @@ fn spawn_net_reader(
                         || l.starts_with("box_cash ")
                         || l.starts_with("box_item ")
                         || l == "box_end"
+                        || l.starts_with("enchase_")
+                        || l.starts_with("itemdesc ")
                         || l == "datau_open"
                         || l.starts_with("datau ")
                         || l.starts_with("chat ")
@@ -932,6 +911,8 @@ fn spawn_net_reader(
                         || l.starts_with("pcast ")
                         || l.starts_with("ncast ")
                         || l.starts_with("mhit ")
+                        || l.starts_with("mnew ")
+                        || l.starts_with("mend ")
                         || l.starts_with("ppk ")
                         || l.starts_with("pstatus ")
                         || l.starts_with("pk_revenge ")
@@ -1021,7 +1002,6 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
 #[derive(bevy::ecs::system::SystemParam)]
 struct NetExtras<'w> {
     remote_players: ResMut<'w, RemotePlayers>,
-    trade_ui: ResMut<'w, TradeUiState>,
     audio: Res<'w, audio::Audio>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
@@ -1048,7 +1028,6 @@ fn network(
 ) {
     let NetExtras {
         mut remote_players,
-        mut trade_ui,
         audio,
         skill_catalog,
         mut team,
@@ -1100,74 +1079,17 @@ fn network(
             continue;
         }
         let parts: Vec<&str> = msg.split_whitespace().collect();
-        if let Some(kind) = parts.first().copied().filter(|k| k.starts_with("trade_")) {
-            match kind {
-                "trade_request" if parts.len() >= 3 => {
-                    let id = parts[1].parse::<u32>().unwrap_or(0);
-                    let from = parts[2].replace('_', " ");
-                    trade_ui.pending_invite = Some((id, from.clone()));
-                    chat.push_sys(format!("[{from}] muốn giao dịch với bạn. Gõ /nhan để đồng ý hoặc /tu để từ chối."));
+        if parts.first().is_some_and(|k| k.starts_with("trade_")) {
+            team.trade_invite = match parts[..] {
+                ["trade_request", _, from, ..] => {
+                    audio.play_ui(audio::UiSound::PopupOutgameWnd);
+                    Some(from.replace('_', " "))
                 }
-                "trade_open" if parts.len() >= 3 => {
-                    trade_ui.active = true;
-                    trade_ui.id = parts[1].parse::<u32>().unwrap_or(0);
-                    trade_ui.other = parts[2].replace('_', " ");
-                    trade_ui.my_items.clear();
-                    trade_ui.their_items.clear();
-                    trade_ui.my_cash = 0;
-                    trade_ui.their_cash = 0;
-                    trade_ui.my_locked = false;
-                    trade_ui.their_locked = false;
-                    trade_ui.pending_invite = None;
-                    chat.push_sys(format!("Mở giao dịch với [{}]. Gõ /dua [uid] [sl] để đưa đồ, /tien [số] để đưa tiền, /khoa để khóa và /huy để hủy.", trade_ui.other));
-                }
-                "trade_item" if parts.len() >= 6 => {
-                    let side = parts[1];
-                    let uid = parts[2].parse::<u32>().unwrap_or(0);
-                    let count = parts[3];
-                    let price = parts[4];
-                    let name = parts[5..].join(" ").replace('_', " ");
-                    let label = format!("{name} x{count} ({price} lượng)");
-                    let list = if side == "me" { &mut trade_ui.my_items } else { &mut trade_ui.their_items };
-                    if let Some(e) = list.iter_mut().find(|e| e.0 == uid) { e.1 = label; } else { list.push((uid, label)); }
-                }
-                "trade_item_remove" if parts.len() >= 3 => {
-                    let side = parts[1];
-                    let uid = parts[2].parse::<u32>().unwrap_or(0);
-                    let list = if side == "me" { &mut trade_ui.my_items } else { &mut trade_ui.their_items };
-                    list.retain(|e| e.0 != uid);
-                }
-                "trade_cash" if parts.len() >= 3 => {
-                    let side = parts[1];
-                    let amount = parts[2].parse::<i32>().unwrap_or(0);
-                    if side == "me" { trade_ui.my_cash = amount; } else { trade_ui.their_cash = amount; }
-                }
-                "trade_locked" if parts.len() >= 3 => {
-                    let side = parts[1];
-                    let locked = parts[2] == "1";
-                    if side == "me" { trade_ui.my_locked = locked; } else { trade_ui.their_locked = locked; }
-                    if locked {
-                        chat.push_sys(format!("[{}] đã khóa giao dịch.", if side == "me" { "Bạn" } else { &trade_ui.other }));
-                    }
-                }
-                "trade_result" => {
-                    let outcome = parts.get(1).copied().unwrap_or("");
-                    let reason = parts.get(2).copied().unwrap_or("");
-                    if outcome == "ok" {
-                        chat.push_sys("Giao dịch thành công!");
-                    } else {
-                        chat.push_sys(format!("Giao dịch thất bại: {reason}"));
-                    }
-                }
-                "trade_closed" => {
-                    trade_ui.active = false;
-                    trade_ui.pending_invite = None;
-                    trade_ui.my_items.clear();
-                    trade_ui.their_items.clear();
-                    trade_ui.my_locked = false;
-                    trade_ui.their_locked = false;
-                }
-                _ => {}
+                ["trade_open" | "trade_closed", ..] => None,
+                _ => team.trade_invite.take(),
+            };
+            if let Some(text) = p0.trade.handle_line(&parts) {
+                chat.push_sys(text);
             }
             continue;
         }
@@ -1208,6 +1130,10 @@ fn network(
             }
             continue;
         }
+        if parts.first() == Some(&"skill_bonus") {
+            stats.skill_bonus = hud_ui::SkillBonus::parse(&parts[1..]).unwrap_or_default();
+            continue;
+        }
         if msg == "inv_end" {
             inv.equipped = std::mem::take(&mut inv.incoming_eq);
             inv.bag = std::mem::take(&mut inv.incoming_bag);
@@ -1238,7 +1164,6 @@ fn network(
                 weapon,
                 name: parts[17].replace('_', " "),
                 sex: if parts.len() >= 19 { n(18) } else { 0 },
-                gold: if parts.len() >= 20 { n(19) != 0 } else { false },
                 camp: if parts.len() >= 21 { n(20) } else { 0 },
                 curse_state_ids: if parts.len() >= 22 && parts[21] != "none" {
                     parts[21]
@@ -1329,6 +1254,10 @@ fn network(
             }
             continue;
         }
+        if let Some(op) = server_missile::MissileOp::parse(&parts) {
+            remote_players.missile_ops.push(op);
+            continue;
+        }
         if parts.first() == Some(&"mhit") && parts.len() >= 4 {
             let sid = parts[1].parse::<u16>().unwrap_or(0);
             let hx = parts[2].parse::<i32>().unwrap_or(0) as f32;
@@ -1356,6 +1285,7 @@ fn network(
                 dur_ms as f32 / 1000.0,
                 Vec2::new(sx, sy),
                 Vec2::new(tx, ty),
+                parts.get(10) == Some(&"srv"),
             ));
             continue;
         }
@@ -1376,6 +1306,7 @@ fn network(
                     0.4,
                     Vec2::new(sx, sy),
                     Vec2::new(tx, ty),
+                    false,
                 ));
             }
             continue;
@@ -1526,6 +1457,7 @@ fn network(
         if parts.first() == Some(&"warp") && parts.len() >= 4 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
             sync.take_position_reply(&parts);
+            remote_players.missile_ops.push(server_missile::MissileOp::Warp(n(1)));
             p0.auto.anchor = Some(Vec2::new(n(2) as f32, n(3) as f32));
             p0.auto.blacklist.clear();
             p0.auto.stuck_target = None;
@@ -1536,6 +1468,7 @@ fn network(
             sync.combat_events.push(CombatEvent::Hit {
                 id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                srv: parts.last() == Some(&"srv"),
             });
             continue;
         }
@@ -1630,6 +1563,8 @@ fn network(
             && !msg.starts_with("pcurse ")
             && !msg.starts_with("pcast ")
             && !msg.starts_with("mhit ")
+            && !msg.starts_with("mnew ")
+            && !msg.starts_with("mend ")
             && !msg.starts_with("ppk ")
             && !msg.starts_with("pstatus ")
             && !msg.starts_with("pleave ")
@@ -1718,6 +1653,7 @@ fn network(
                     | ["ok", "cast"]
                     | ["ok", "box_open"]
                     | ["ok", "box_close"]
+                    | ["ok", "enchase" | "enchase_preview" | "itemdesc"]
                     | ["ok", "box_put"]
                     | ["ok", "box_take"]
                     | ["ok", "box_move"]
@@ -1740,6 +1676,8 @@ fn network(
                     | ["ok", "datau_reward"]
                     | ["ok", "datau_cancel"]
                     | ["ok", "say"]
+                    | ["ok", "trade" | "trade_accept" | "trade_decline" | "trade_cancel" | "trade_offer" | "trade_move"]
+                    | ["ok", "trade_remove" | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"]
             )
         {
             if parts[..2] == ["ok", "revive"] {
@@ -1868,6 +1806,13 @@ fn network(
                 // The server says why in a message of its own.
                 "fail no_team" | "fail no_faction" | "fail channel_closed" | "fail no_space" | "fail bag_no_space"
                 | "fail box_no_space" => "",
+                "fail enchase_script" | "fail enchase_changed" => "",
+                "fail trade_locked" | "fail offer_full" | "fail quest_item" | "fail not_locked" => "",
+                "fail trade_too_far" => "Khoảng cách quá xa, hãy tiến lại gần hơn!",
+                "fail not_enough_cash" => "Không đủ ngân lượng!",
+                m if m.starts_with("fail trade_pending ") => "Đã gửi lời mời giao dịch, hãy chờ trả lời!",
+                m if m.starts_with("fail trade_busy ") => "Bạn đang có giao dịch khác!",
+                m if m.starts_with("fail target_busy ") => "Đối phương đang có giao dịch khác!",
                 "fail wrong_weapon" | "fail horse_limit" | "fail no_horse" | "fail aura_skill" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
@@ -1984,8 +1929,10 @@ fn enter_game(
     }
     inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, open_inv || show_tip);
     store_box_ui::spawn_store_box(&mut commands, &files, &mut images);
+    enchase_ui::spawn_enchase_ui(&mut commands, &files, &mut images);
+    trade_ui::spawn_trade_ui(&mut commands, &files, &mut images);
+    ktc_ui::spawn_ktc_ui(&mut commands, &files, &mut images);
     item_hover::spawn_item_hover(&mut commands);
-    skill_tooltip::spawn_skill_tooltip(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
     quest_ui::spawn_quest_panel(&mut commands);
@@ -2055,13 +2002,6 @@ fn enter_game(
                 Transform::default(),
                 Visibility::Hidden,
                 PlayerShadow,
-            ));
-            parent.spawn((
-                Sprite::default(),
-                bevy::sprite::Anchor::TOP_LEFT,
-                Transform::default(),
-                Visibility::Hidden,
-                PlayerHorse,
             ));
             for part_id in PLAYER_PARTS {
                 parent.spawn((
@@ -2411,22 +2351,13 @@ fn resolve_hud_coord_target(
     best.map(|(_, pt)| pt).unwrap_or(center)
 }
 
-fn plan_path_to(
+fn apply_path_result(
     p: &mut Player,
-    goal: Vec2,
-    path_grid: &pathfind::PathGrid,
-    view: &world::MapView,
+    pts: Option<Vec<Vec2>>,
     chat: &mut chat_ui::ChatState,
     notify_on_fail: bool,
 ) -> bool {
-    let dist = p.pos.distance(goal);
-    // Keep local main-map clicks/holds snappy (<1ms) even on disconnected/blocked cliffs;
-    // allow larger A* budget for long-distance minimap clicks.
-    let budget = if dist > 1200.0 { 35_000 } else { 4_000 };
-    if let Some(pts) = path_grid
-        .map
-        .find_path_with_budget(p.pos, goal, Some(&view.obstacles), budget)
-    {
+    if let Some(pts) = pts {
         p.path = VecDeque::from(pts);
         p.path_goal = p.path.back().copied();
         p.target = p.path.pop_front();
@@ -2440,6 +2371,26 @@ fn plan_path_to(
         }
         false
     }
+}
+
+fn plan_path_to(
+    p: &mut Player,
+    goal: Vec2,
+    path_grid: &pathfind::PathGrid,
+    view: &world::MapView,
+    chat: &mut chat_ui::ChatState,
+    notify_on_fail: bool,
+) -> bool {
+    let dist = p.pos.distance(goal);
+    let (budget, weight) = if dist > pathfind::LONG_PATH_DIST {
+        (pathfind::LONG_PATH_BUDGET, pathfind::LONG_PATH_H_WEIGHT_X10)
+    } else {
+        (pathfind::SHORT_PATH_BUDGET, 10)
+    };
+    let pts = path_grid
+        .map
+        .find_path_with_options(p.pos, goal, Some(&view.obstacles), budget, weight, notify_on_fail);
+    apply_path_result(p, pts, chat, notify_on_fail)
 }
 
 fn step_along_target(p: &mut Player, cur_speed: i32, dt: f32) -> Vec2 {
@@ -2610,6 +2561,10 @@ fn walk(
         }
     }
 
+    if let Some((notify, pts)) = nav.path_grid.poll_path_task() {
+        apply_path_result(&mut p, pts, &mut nav.chat, notify);
+    }
+
     if let Some((hx, hy)) = nav.minimap_state.pending_move_coord.take() {
         let mt = resolve_hud_coord_target(hx, hy, &nav.path_grid, &view);
         nav.minimap_state.pending_move_target = Some(mt);
@@ -2623,7 +2578,13 @@ fn walk(
         p.obj_target = None;
         p.last_click_cell = None;
         p.path_retries = 0;
-        plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, true);
+        if p.pos.distance(mt) > pathfind::LONG_PATH_DIST {
+            nav.path_grid
+                .spawn_long_path(p.pos, mt, view.obstacles.clone(), true);
+        } else {
+            nav.path_grid.cancel_path_task();
+            plan_path_to(&mut p, mt, &nav.path_grid, &view, &mut nav.chat, true);
+        }
     }
 
     let cursor_screen = win
@@ -2907,7 +2868,7 @@ fn walk(
                         .map(|m| {
                             (
                                 m.cooldown_secs(stats.horse),
-                                m.missles_form == 3 && m.target_enemy,
+                                (m.missles_form == 3 && m.target_enemy) || m.is_trap(),
                             )
                         })
                         .unwrap_or((0.0, false));
@@ -3134,6 +3095,7 @@ fn walk(
                         p.sitting = false;
                         p.last_click_cell = Some(goal_cell);
                         p.hold_replan_cd = 0.15;
+                        nav.path_grid.cancel_path_task();
                         if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
                             p.path.clear();
                             p.path_goal = Some(goal);
@@ -3781,9 +3743,8 @@ fn animate_player(
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
     mut player: Query<&mut Player>,
-    mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>, Without<PlayerHorse>)>,
-    mut horse_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerHorse>, Without<PlayerPart>, Without<PlayerShadow>)>,
-    mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), (Without<PlayerShadow>, Without<PlayerHorse>)>,
+    mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>)>,
+    mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), Without<PlayerShadow>>,
 ) {
     if !f.in_game {
         return;
@@ -3938,10 +3899,6 @@ fn animate_player(
             &mut tf,
             &mut vis,
         );
-    }
-    // Hoàng Kim foot aura removed for players (task `9mch`); boss/elite auras keep `GOLDEN_HALO_SPR`.
-    for (mut _sp, mut _tf, mut vis) in &mut horse_q {
-        *vis = Visibility::Hidden;
     }
     for (part, mut sp, mut tf, mut vis) in &mut part_q {
         sp.color = hurt_tint;
@@ -4330,14 +4287,16 @@ fn show_npcs(
 
     for ev in sync.combat_events.drain(..) {
         match ev {
-            CombatEvent::Hit { id, dmg } => {
+            CombatEvent::Hit { id, dmg, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
                     if let Some(res) = tables.res_type(tpl) {
                         audio.play_npc_action(res, NpcAction::Hurt);
                     }
-                    actions
-                        .pending_hit_impacts
-                        .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
+                    if !srv {
+                        actions
+                            .pending_hit_impacts
+                            .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
+                    }
                     let (col, px) = if dmg >= 400 {
                         (Color::srgb(1.0, 0.42, 0.12), 21)
                     } else {
@@ -4346,9 +4305,11 @@ fn show_npcs(
                     spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, format!("-{dmg}"), col, px);
                 } else if dmg > 0 {
                     if let Some(&rpos) = remote.render_positions.get(&id).or_else(|| remote.positions.get(&id)) {
-                        actions
-                            .pending_hit_impacts
-                            .push((last_attack_skill, rpos));
+                        if !srv {
+                            actions
+                                .pending_hit_impacts
+                                .push((last_attack_skill, rpos));
+                        }
                         let (col, px) = if dmg >= 400 {
                             (Color::srgb(1.0, 0.42, 0.12), 21)
                         } else {
@@ -4554,15 +4515,15 @@ fn sync_map_objs(
     }
 }
 
-fn drop_label_color(hovered: bool, is_money: bool, quality: u8) -> Color {
-    if hovered {
-        Color::srgb(1.0, 1.0, 0.35)
-    } else if is_money || quality >= 2 {
-        Color::srgb(1.0, 0.86, 0.22)
-    } else if quality > 0 {
-        Color::srgb(0.45, 0.82, 1.0)
-    } else {
-        Color::WHITE
+/// `KObjSet::MakeObjItemInfo` (`0x080be550`) picks the entry of `ObjNameColor.ini`; money has
+/// entry 0. The mouse does not change the colour.
+fn drop_label_color(is_money: bool, quality: u8) -> Color {
+    match quality {
+        _ if is_money => Color::WHITE,
+        0 => Color::WHITE,
+        1 => Color::srgb_u8(100, 100, 255),
+        3 => Color::srgb_u8(188, 64, 255),
+        _ => Color::srgb_u8(234, 189, 11),
     }
 }
 
@@ -4573,7 +4534,6 @@ fn sync_ground_drops(
     files: Res<Files>,
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
-    mut label_q: Query<(&GroundDropLabel, &mut WorldText)>,
 ) {
     if let Some(list) = loot.fresh.take() {
         let wanted: HashSet<u32> = list.iter().map(|d| d.id).collect();
@@ -4600,7 +4560,7 @@ fn sync_ground_drops(
                 .images
                 .get(&d.obj_idx)
                 .and_then(|p| files.spr(p).and_then(|spr| cache.get_or_insert(&mut images, p, &spr, 0)));
-            let base_color = drop_label_color(loot.hovered_drop == Some(d.id), d.is_money, d.quality);
+            let base_color = drop_label_color(d.is_money, d.quality);
             let e = commands
                 .spawn((
                     Transform::from_xyz(
@@ -4629,20 +4589,11 @@ fn sync_ground_drops(
                     parent.spawn((
                         WorldText::new(d.name.clone(), 12, base_color),
                         Transform::from_xyz(0.0, 24.0, 145.0),
-                        GroundDropLabel {
-                            id: d.id,
-                            is_money: d.is_money,
-                            quality: d.quality,
-                        },
                     ));
                 })
                 .id();
             loot.active.insert(d.id, e);
         }
-    }
-
-    for (lbl, mut label) in &mut label_q {
-        recolor(&mut label, drop_label_color(loot.hovered_drop == Some(lbl.id), lbl.is_money, lbl.quality));
     }
 }
 
@@ -4817,7 +4768,6 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(Sync::default());
     world.insert_resource(NpcRegistry::default());
     world.insert_resource(RemotePlayers::default());
-    world.insert_resource(TradeUiState::default());
     world.insert_resource(hud_ui::PlayerStats::default());
     world.insert_resource(hud_ui::InGameUiState::default());
     world.insert_resource(hud_ui::HudActions::default());
@@ -4985,7 +4935,7 @@ fn sync_remote_players(
     }
     let casts = std::mem::take(&mut remote.pending_casts);
     let my_id = fnv1a_acct(&f.account);
-    for (id, act_str, dir, skill_id, dur, src, dst) in casts {
+    for (id, act_str, dir, skill_id, dur, src, dst, srv) in casts {
         let meta_opt = catalog.0.get(&skill_id);
         if id == my_id {
             if let Ok(mut p) = player_q.single_mut() {
@@ -5068,7 +5018,11 @@ fn sync_remote_players(
             }
         }
         if act_str != "hurt" && skill_id > 0 {
-            actions.pending_missiles.push((skill_id, src, dst));
+            if srv {
+                actions.pending_cast_effects.push((skill_id, src, dst));
+            } else {
+                actions.pending_missiles.push((skill_id, src, dst));
+            }
         }
     }
     let Some(list) = remote.fresh.take() else {
@@ -5099,7 +5053,6 @@ fn sync_remote_players(
                 m.armor_gold = rp.armor_gold;
                 m.weapon_gold = rp.weapon_gold;
                 m.sex = rp.sex;
-                m.gold = rp.gold;
             }
             continue;
         }
@@ -5122,7 +5075,6 @@ fn sync_remote_players(
                     armor_gold: rp.armor_gold,
                     weapon_gold: rp.weapon_gold,
                     sex: rp.sex,
-                    gold: rp.gold,
                     dir: rp.dir,
                     anim_t: 0.0,
                     move_grace: 0.0,
@@ -5132,13 +5084,6 @@ fn sync_remote_players(
                 },
             ))
             .with_children(|parent| {
-                parent.spawn((
-                    Sprite::default(),
-                    bevy::sprite::Anchor::TOP_LEFT,
-                    Transform::default(),
-                    Visibility::Hidden,
-                    RemotePlayerAura(rp.id),
-                ));
                 parent.spawn((
                     Sprite::default(),
                     bevy::sprite::Anchor::TOP_LEFT,
@@ -5293,26 +5238,22 @@ fn animate_remote_players(
     mut images: ResMut<Assets<Image>>,
     mut marks: Query<
         (&mut RemotePlayerMark, &mut Transform),
-        (Without<RemotePlayerPart>, Without<RemotePlayerAura>, Without<RemotePlayerShadow>),
+        (Without<RemotePlayerPart>, Without<RemotePlayerShadow>),
     >,
     mut shadows: Query<
         (&RemotePlayerShadow, &mut Sprite, &mut Transform, &mut Visibility),
-        (Without<RemotePlayerPart>, Without<RemotePlayerAura>),
+        Without<RemotePlayerPart>,
     >,
     mut parts: Query<
         (&RemotePlayerPart, &mut Sprite, &mut Transform, &mut Visibility),
-        (Without<RemotePlayerAura>, Without<RemotePlayerShadow>),
-    >,
-    mut auras: Query<
-        (&RemotePlayerAura, &mut Sprite, &mut Transform, &mut Visibility),
-        (Without<RemotePlayerPart>, Without<RemotePlayerShadow>),
+        Without<RemotePlayerShadow>,
     >,
 ) {
     if !f.in_game {
         return;
     }
     let dt = time.delta_secs().min(0.05);
-    let mut state_map: HashMap<u32, (PlayerAction, usize, f32, bool, bool, npcres::PlayerAppearance)> =
+    let mut state_map: HashMap<u32, (PlayerAction, usize, f32, bool, npcres::PlayerAppearance)> =
         HashMap::new();
 
     for (mut m, mut tf) in &mut marks {
@@ -5415,16 +5356,11 @@ fn animate_remote_players(
             horse_idx,
             m.sex,
         );
-        state_map.insert(m.id, (action, m.dir, frac, m.horse, m.gold, appearance));
-    }
-
-    // Hoàng Kim foot aura removed for remote players (task `9mch`); boss/elite auras keep `GOLDEN_HALO_SPR`.
-    for (_aura, mut _sp, mut _tf, mut vis) in &mut auras {
-        *vis = Visibility::Hidden;
+        state_map.insert(m.id, (action, m.dir, frac, m.horse, appearance));
     }
 
     for (sh, mut sp, mut tf, mut vis) in &mut shadows {
-        let Some(&(action, dir, frac, horse, _gold, appearance)) = state_map.get(&sh.0) else {
+        let Some(&(action, dir, frac, horse, appearance)) = state_map.get(&sh.0) else {
             continue;
         };
         let Some(path) = player_res.shadow_path(action, appearance.weapon, horse, appearance.sex) else {
@@ -5442,7 +5378,7 @@ fn animate_remote_players(
     }
 
     for (part, mut sp, mut tf, mut vis) in &mut parts {
-        let Some(&(action, dir, frac, _horse, _gold, appearance)) = state_map.get(&part.0) else {
+        let Some(&(action, dir, frac, _horse, appearance)) = state_map.get(&part.0) else {
             continue;
         };
         let rank = player_res.layer_rank_for(appearance.sex, dir, part.1);
@@ -5516,6 +5452,19 @@ mod tests {
         assert!(world.get_entity(scene).is_err());
         assert!(world.contains_resource::<MadeInGame>());
         assert!(!world.resource::<Form>().in_game);
+    }
+
+    #[test]
+    fn names_on_the_ground_have_the_original_colours() {
+        let rgb = |money, quality| {
+            let c = drop_label_color(money, quality).to_srgba();
+            [c.red, c.green, c.blue].map(|v| (v * 255.0).round() as u8)
+        };
+        assert_eq!(rgb(false, 0), [255, 255, 255]);
+        assert_eq!(rgb(false, 1), [100, 100, 255]);
+        assert_eq!(rgb(false, 2), [234, 189, 11]);
+        assert_eq!(rgb(false, 3), [188, 64, 255]);
+        assert_eq!(rgb(true, 0), [255, 255, 255]);
     }
 
     #[test]

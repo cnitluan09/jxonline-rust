@@ -25,7 +25,7 @@ use crate::item::{
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::player::{
-    AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillStateEntry, StatKind,
+    AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillDef, SkillStateEntry, StatKind,
 };
 use crate::quest_guide::QuestGuideIndex;
 use crate::region::LoadedMap;
@@ -155,6 +155,15 @@ pub(crate) fn push_to_account(world: &World, acct: &str, line: &str) {
     }
 }
 
+/// Lua attributes of `def` at `level`.
+fn skill_attribs(world: &World, def: &SkillDef, level: i32) -> HashMap<String, (i32, i32, i32)> {
+    let script = def.lvl_set_script.replace('/', "\\");
+    let root = world.root.lock().expect("root");
+    crate::lua_vm::eval_skill_script_attribs(&root, &script, &def.lvl_settings, level)
+        .into_iter()
+        .collect()
+}
+
 /// Re-evaluates persisted timed self-buffs (`skill_states`) via Lua on login/restart
 /// so their stat bonuses in `aura_bonuses` take effect immediately.
 fn restore_timed_buff_bonuses(world: &World, stats: &mut CharacterStats) {
@@ -172,14 +181,7 @@ fn restore_timed_buff_bonuses(world: &World, stats: &mut CharacterStats) {
         if d.skill_style != 2 || d.is_aura || d.lvl_set_script.is_empty() {
             continue;
         }
-        let norm = d.lvl_set_script.replace('/', "\\");
-        let attrs: HashMap<String, (i32, i32, i32)> = {
-            let root = world.root.lock().expect("root");
-            crate::lua_vm::eval_skill_script_attribs(&root, &norm, &d.lvl_settings, lv)
-                .into_iter()
-                .collect()
-        };
-        let (bonus, _) = crate::aura::extract_timed_bonus_from_attrs(&attrs);
+        let (bonus, _) = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(world, d, lv));
         if bonus != crate::player::AuraStateBonus::default() {
             stats.set_aura_bonus(skill_id, bonus);
             restored_any = true;
@@ -254,9 +256,19 @@ fn action_kind_for_skill(tables: &PlayerTables, skill_id: u16) -> &'static str {
     }
 }
 
+fn tick_life_replenish(role: &mut Role, now: u64) {
+    let cell = crate::replenish::cell_of(role.world, role.x, role.y);
+    let life = role.stats.life_replenish.tick(now, cell);
+    if life > 0 && role.stats.life < role.stats.life_max {
+        role.stats.life = (role.stats.life + life).min(role.stats.life_max);
+        role.stat_dirty = true;
+    }
+}
+
 pub(crate) fn clear_role_effects_on_death(role: &mut Role) {
     role.status.clear();
     role.stats.clear_potion_states();
+    role.stats.life_replenish.clear();
     if !role.stats.skill_states.is_empty() {
         role.stats.skill_states.clear();
         role.stat_dirty = true;
@@ -322,6 +334,7 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         grid_y: it.grid_y,
         grid_tab: it.grid_tab,
         gold_id: it.gold_id,
+        ma_levels: it.ma_levels,
         gold_set_id: it.gold_set_id,
         gold_set_total: it.gold_set_total,
         magic_level_sum: it.magic_level_sum,
@@ -378,6 +391,7 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         grid_y: d.grid_y,
         grid_tab: d.grid_tab,
         gold_id: d.gold_id,
+        ma_levels: d.ma_levels,
         gold_set_id: d.gold_set_id,
         gold_set_total: d.gold_set_total,
         magic_level_sum: d.magic_level_sum,
@@ -743,6 +757,8 @@ pub(crate) struct World {
     pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// Active tick-by-tick simulated missiles (radial rings, etc., 18 FPS).
     pub(crate) missiles: Mutex<Vec<ActiveMissile>>,
+    /// Traps on the ground by missile id, for players who come to the map later.
+    pub(crate) laid_traps: Mutex<HashMap<u32, LaidTrap>>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -891,6 +907,7 @@ pub fn serve(
         missions: Mutex::new(mission_mgr),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
+        laid_traps: Default::default(),
     });
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
@@ -944,9 +961,13 @@ pub fn serve(
                         role.stats.recalc_equip_bonuses(&world.player_tables);
                         role.stat_dirty = true;
                     }
+                    if role.stats.refresh_passives(&world.player_tables, || world.root.lock().expect("root")) {
+                        role.stat_dirty = true;
+                    }
                     if role.stats.is_dead() {
                         clear_role_effects_on_death(role);
                     } else {
+                        tick_life_replenish(role, now);
                         role.status.prune_curses(now);
                         if role.status.poison_ticks > 0 && now >= role.status.next_poison_tick {
                             let (_, _, _, _, base_rpois) =
@@ -1252,6 +1273,7 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
         }
     });
     let mut account: Option<String> = None;
+    let mut traps_shown: Option<i32> = None;
     const MAX_LINE: usize = 4096;
     let res = loop {
         let line = match read_line_capped(&mut reader, MAX_LINE) {
@@ -1270,7 +1292,10 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
             }
             continue;
         }
-        let reply = command(trimmed, &mut account, session_id, &world);
+        let mut reply = command(trimmed, &mut account, session_id, &world);
+        if reply != "bye\n" {
+            reply.push_str(&missed_traps(&world, account.as_deref(), &mut traps_shown));
+        }
         if reply.is_empty() {
             continue;
         }
@@ -1292,4 +1317,4 @@ fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
 
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

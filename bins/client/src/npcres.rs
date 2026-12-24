@@ -755,6 +755,9 @@ impl PlayerRes {
         self.appearance_from_equipped_with_gold(helm, armor, weapon, (0, 0, 0), horse, sex)
     }
 
+    /// `KItemList::GetFeatureType` (`0x08077410`): a Hoàng Kim item has its own part, whatever
+    /// its kind and level. `gold_ids` has the ids of the helm, the armour and the weapon.
+    /// All rows of the table have part position 0.
     pub fn appearance_from_equipped_with_gold(
         &self,
         helm: Option<(u8, i32)>,
@@ -1030,6 +1033,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn hoang_kim_items_have_their_own_parts() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan(&root);
+        let res = PlayerRes::load(&files);
+        if res.gold_equip_res_tbl.is_empty() {
+            return;
+        }
+        let worn = |ids, sex| res.appearance_from_equipped_with_gold(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), ids, None, sex);
+        let plain = res.appearance_from_equipped(Some((0, 1)), Some((0, 1)), Some((0, 0, 1)), None, 0);
+        // Rows 1, 2 and 6 of `GoldEquipRes.txt` are 4, 4 and 29; the parts start at 2.
+        let gold = worn((1, 2, 6), 0);
+        assert_eq!((gold.helm, gold.armor, gold.weapon), (2, 2, 27));
+        assert_eq!(worn((0, 2, 0), 0), PlayerAppearance { armor: 2, ..plain });
+
+        // Kind of each row of `goldequip.txt`: 0-1 weapon, 2 armour, 7 helm.
+        let items = files
+            .text("settings/item/goldequip.txt")
+            .or_else(|| {
+                let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../data/server/settings/item/004/goldequip.txt");
+                std::fs::read(&p).ok().map(|b| jx_data::decode_text_utf8_first(&b))
+            })
+            .expect("goldequip.txt");
+        for (id, line) in items.lines().enumerate().skip(1) {
+            let (slot, part) = match line.split('\t').nth(2) {
+                Some("0" | "1") => (2, 7),
+                Some("2") => (1, 5),
+                Some("7") => (0, 0),
+                _ => continue,
+            };
+            let mut ids = [0u16; 3];
+            ids[slot] = id as u16;
+            for sex in [0, 1] {
+                let path = res.part_path(PlayerAction::Stand, part, worn(ids.into(), sex));
+                assert!(path.is_some(), "gold id {id}, sex {sex}: no part {part}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_novice_player_and_baling_npcs_from_client_tree() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -1097,6 +1142,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn combat_cast_animations_are_distinct_across_weapons_and_sects() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -1190,6 +1236,7 @@ mod shxt_tests {
     use std::path::Path;
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn player_res_loads_shxt_english_headers_and_resolves_body_head() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.exists() {
@@ -1216,6 +1263,7 @@ mod shxt_tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn horse_res_from_item_resolves_horse_res_txt_sprites() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.exists() {

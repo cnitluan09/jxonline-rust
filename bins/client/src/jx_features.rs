@@ -17,7 +17,9 @@ use crate::hud_ui::{
     clean_asset_path, HudActions, HudBtnAction, InGameUiState, PlayerStats, PotionCatalog,
     SkillCatalog, UiBlocker, GAME_FPS,
 };
-use crate::ui_manager::{HeldClickGuard, UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
+use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
+use crate::ui_manager::{HeldClickGuard, UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
+use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net, Player};
 
 const BG_MODAL: Color = Color::srgba(0.09, 0.07, 0.05, 0.94);
@@ -1045,6 +1047,7 @@ impl ShopCatalog {
                                 grid_x: 0,
                                 grid_y: 0,
                                 grid_tab: 0,
+                                enchase_slots: 0,
                                 gold_set_id: 0,
                                 gold_set_total: 0,
                                 gold_id: 0,
@@ -1106,6 +1109,7 @@ impl ShopCatalog {
                                     grid_x: 0,
                                     grid_y: 0,
                                     grid_tab: 0,
+                                    enchase_slots: 0,
                                     gold_set_id: 0,
                                     gold_set_total: 0,
                                     gold_id: 0,
@@ -1170,6 +1174,7 @@ impl ShopCatalog {
                                 grid_x: 0,
                                 grid_y: 0,
                                 grid_tab: 0,
+                                enchase_slots: 0,
                                 gold_set_id: 0,
                                 gold_set_total: 0,
                                 gold_id: 0,
@@ -1231,6 +1236,7 @@ impl ShopCatalog {
                                 grid_x: 0,
                                 grid_y: 0,
                                 grid_tab: 0,
+                                enchase_slots: 0,
                                 gold_set_id: 0,
                                 gold_set_total: 0,
                                 gold_id: 0,
@@ -1284,7 +1290,6 @@ impl ShopCatalog {
 
 #[derive(Clone, Debug)]
 pub struct ShopConfirmState {
-    pub shop_id: i32,
     pub key: String,
     pub name: String,
     pub unit_price: i32,
@@ -1311,6 +1316,13 @@ pub struct ShopState {
     pub held_click: HeldClickGuard,
 }
 
+impl ShopState {
+    /// Kỳ Trân Các (shop 0) has its own window (`ktc_ui`).
+    pub fn ktc_open(&self) -> bool {
+        self.open && self.shop_id == 0
+    }
+}
+
 #[derive(Component)]
 pub struct ShopConfirmOverlay;
 
@@ -1322,9 +1334,6 @@ pub struct ShopConfirmQtyText;
 
 #[derive(Component)]
 pub struct ShopConfirmPriceText;
-
-#[derive(Component)]
-pub struct ShopConfirmCurrencyText;
 
 #[derive(Component)]
 pub struct ShopConfirmBtnArt {
@@ -1451,7 +1460,7 @@ fn rebuild_shop_contents(
     files: &Files,
     images: &mut Assets<Image>,
 ) -> (usize, usize) {
-    use crate::shop_layout::{pack_shop_pages, CELL, GRID_COLS, GRID_ROWS};
+    use crate::shop_layout::{pack_shop_pages, CELL};
     let sc = crate::bag_layout::SCALE;
     commands.entity(container_entity).despawn_related::<Children>();
 
@@ -1469,30 +1478,9 @@ fn rebuild_shop_contents(
     let clamped = page_idx.min(total - 1);
 
     commands.entity(container_entity).with_children(|grid| {
-        for gy in 0..GRID_ROWS {
-            for gx in 0..GRID_COLS {
-                grid.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(gx as f32 * CELL * sc),
-                        top: Val::Px(gy as f32 * CELL * sc),
-                        width: Val::Px(CELL * sc),
-                        height: Val::Px(CELL * sc),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BorderColor::all(Color::srgba(0.35, 0.30, 0.18, 0.22)),
-                ));
-            }
-        }
         for pl in &pages[clamped] {
             let entry = &entries[pl.index];
-            let icon = entry
-                .icon_spr
-                .as_deref()
-                .and_then(|s| crate::ui::load_spr_frame(files, images, s, 0));
-            let unit_label = if shop_id == 0 { "Xu" } else { "lượng" };
-            let label = format!("{} — {} {unit_label}", entry.name, entry.price);
+            let label = format!("{} — {} lượng", entry.name, entry.price);
             grid.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1502,11 +1490,10 @@ fn rebuild_shop_contents(
                     height: Val::Px(pl.h as f32 * CELL * sc),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
+                    overflow: Overflow::clip(),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.08, 0.08, 0.07, 0.45)),
-                BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35)),
+                ItemFace::default(),
                 ShopBuyBtn {
                     entry_index: pl.index,
                     key: entry.buy_key.clone(),
@@ -1515,18 +1502,20 @@ fn rebuild_shop_contents(
                 },
             ))
             .with_children(|cell| {
-                if let Some(h) = icon {
+                spawn_item_back(cell, GRID_INSET);
+                if let Some(h) = entry.icon_spr.as_deref().and_then(|s| crate::ui::load_spr_frame(files, images, s, 0)) {
                     cell.spawn((
                         ImageNode::new(h),
                         Node {
-                            max_width: Val::Percent(92.0),
-                            max_height: Val::Percent(92.0),
+                            width: Val::Px((pl.w as f32 * CELL - 2.0) * sc),
+                            height: Val::Px((pl.h as f32 * CELL - 2.0) * sc),
                             ..default()
                         },
                     ));
                 } else {
                     cell.spawn(BitmapText::label("?", 11.0, TEXT_GOLD));
                 }
+                spawn_item_ring(cell, GRID_INSET);
             });
         }
     });
@@ -1539,29 +1528,27 @@ pub fn spawn_shop_ui(
     images: &mut Assets<Image>,
 ) {
     use crate::shop_layout::{
-        ShopBtn, ITEM_BOX_H, ITEM_BOX_LEFT, ITEM_BOX_TOP, ITEM_BOX_W, SHOP_H, SHOP_IMG, SHOP_W,
+        ShopBtn, ITEM_BOX_H, ITEM_BOX_LEFT, ITEM_BOX_TOP, ITEM_BOX_W, SHOP_H, SHOP_IMG, SHOP_LEFT, SHOP_TOP, SHOP_W,
     };
     let sc = crate::bag_layout::SCALE;
-    let bg = crate::ui::load_spr_frame(files, images, SHOP_IMG, 0);
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(40.0 * sc),
-                top: Val::Px(40.0 * sc),
+                left: Val::Px(SHOP_LEFT * sc),
+                top: Val::Px(SHOP_TOP * sc),
                 width: Val::Px(SHOP_W * sc),
                 height: Val::Px(SHOP_H * sc),
                 display: Display::None,
                 ..default()
             },
-            bg.map(ImageNode::new)
-                .unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96))),
             GlobalZIndex(UiLayer::DOCK_LEFT),
             UiSurface::new(UiSurfaceKind::ShopModal, UiLayer::DOCK_LEFT),
             UiBlocker,
             ShopOverlay,
         ))
         .with_children(|panel| {
+            crate::inv_ui::spawn_spr_at(panel, files, images, SHOP_IMG, 0.0, 0.0);
             panel.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1597,7 +1584,7 @@ fn spawn_shop_confirm_ui(
         ConfirmBtn, CONFIRM_BUY_IMG, CONFIRM_BUY_POS, CONFIRM_CURRENCY_RECT,
         CONFIRM_CURRENCY_RGB, CONFIRM_H, CONFIRM_IMG, CONFIRM_NAME_RECT, CONFIRM_NAME_RGB,
         CONFIRM_PRICE_RECT, CONFIRM_PRICE_RGB, CONFIRM_QTY_RECT, CONFIRM_QTY_RGB, CONFIRM_W,
-        SHOP_W,
+        CONFIRM_FONT, CONFIRM_NAME_BORDER_RGB,
     };
     let sc = crate::bag_layout::SCALE;
     let bg = crate::ui::load_spr_frame(files, images, CONFIRM_IMG, 0);
@@ -1606,8 +1593,6 @@ fn spawn_shop_confirm_ui(
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px((40.0 + (SHOP_W - CONFIRM_W) * 0.5) * sc),
-                top: Val::Px(190.0 * sc),
                 width: Val::Px(CONFIRM_W * sc),
                 height: Val::Px(CONFIRM_H * sc),
                 display: Display::None,
@@ -1615,7 +1600,7 @@ fn spawn_shop_confirm_ui(
             },
             bg.map(ImageNode::new)
                 .unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96))),
-            GlobalZIndex(UiLayer::DOCK_LEFT + 2),
+            GlobalZIndex(UiLayer::SHOP_CONFIRM),
             UiBlocker,
             ShopConfirmOverlay,
         ))
@@ -1646,7 +1631,7 @@ fn spawn_shop_confirm_ui(
             ))
             .with_children(|t| {
                 t.spawn((
-                    BitmapText::label("", 11.0 * sc, rgb_u8(CONFIRM_NAME_RGB)),
+                    BitmapText { border: rgb_u8(CONFIRM_NAME_BORDER_RGB), ..BitmapText::label("", CONFIRM_FONT * sc, rgb_u8(CONFIRM_NAME_RGB)) },
                     ShopConfirmNameText,
                 ));
             });
@@ -1664,7 +1649,7 @@ fn spawn_shop_confirm_ui(
             ))
             .with_children(|t| {
                 t.spawn((
-                    BitmapText::label("1", 11.5 * sc, rgb_u8(CONFIRM_QTY_RGB)),
+                    BitmapText::label("1", CONFIRM_FONT * sc, rgb_u8(CONFIRM_QTY_RGB)),
                     ShopConfirmQtyText,
                 ));
             });
@@ -1682,7 +1667,7 @@ fn spawn_shop_confirm_ui(
             ))
             .with_children(|t| {
                 t.spawn((
-                    BitmapText::label("0", 11.5 * sc, rgb_u8(CONFIRM_PRICE_RGB)),
+                    BitmapText::label("0", CONFIRM_FONT * sc, rgb_u8(CONFIRM_PRICE_RGB)),
                     ShopConfirmPriceText,
                 ));
             });
@@ -1699,10 +1684,7 @@ fn spawn_shop_confirm_ui(
                 },
             ))
             .with_children(|t| {
-                t.spawn((
-                    BitmapText::label("lượng", 10.5 * sc, rgb_u8(CONFIRM_CURRENCY_RGB)),
-                    ShopConfirmCurrencyText,
-                ));
+                t.spawn(BitmapText::label("lượng", CONFIRM_FONT * sc, rgb_u8(CONFIRM_CURRENCY_RGB)));
             });
 
             for btn in ConfirmBtn::ALL {
@@ -1752,7 +1734,7 @@ pub struct ShopUiQueries<'w, 's> {
     mode_q: Query<
         'w,
         's,
-        (&'static ShopModeBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut Node),
+        (&'static ShopModeBtn, &'static ComputedNode, &'static UiGlobalTransform),
         (
             Without<ShopOverlay>,
             Without<ShopItemsContainer>,
@@ -1776,7 +1758,7 @@ pub struct ShopUiQueries<'w, 's> {
     btns_q: Query<
         'w,
         's,
-        (&'static ShopBuyBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut BackgroundColor, &'static mut BorderColor),
+        (&'static ShopBuyBtn, &'static ComputedNode, &'static UiGlobalTransform, &'static mut ItemFace),
         (
             Without<ShopCloseBtn>,
             Without<ShopModeBtn>,
@@ -1787,7 +1769,7 @@ pub struct ShopUiQueries<'w, 's> {
     repair_mode_q: Query<
         'w,
         's,
-        (&'static ComputedNode, &'static UiGlobalTransform, &'static mut Node),
+        (&'static ComputedNode, &'static UiGlobalTransform),
         (
             With<ShopRepairAllBtn>,
             Without<ShopOverlay>,
@@ -1835,9 +1817,9 @@ pub fn update_shop_ui(
     }
 
     for mut n in &mut q.overlay_q {
-        n.display = if inp.shop.open { Display::Flex } else { Display::None };
+        n.display = if inp.shop.open && !inp.shop.ktc_open() { Display::Flex } else { Display::None };
     }
-    if !inp.shop.open {
+    if !inp.shop.open || inp.shop.ktc_open() {
         inp.shop.sell_mode = false;
         inp.shop.repair_mode = false;
         inp.shop.hovered_entry = None;
@@ -1856,13 +1838,6 @@ pub fn update_shop_ui(
     }
     if inp.shop.loaded_shop_id != inp.shop.shop_id {
         inp.shop.page = 0;
-        inp.shop.sell_mode = false;
-        inp.shop.repair_mode = false;
-    }
-
-    let is_ktc = inp.shop.shop_id == 0;
-    if is_ktc {
-        // Kỳ Trân Các: chỉ mua, không bán/sửa
         inp.shop.sell_mode = false;
         inp.shop.repair_mode = false;
     }
@@ -1902,12 +1877,7 @@ pub fn update_shop_ui(
     let mut dirty = false;
     let mut buy_hot = false;
     let mut sell_hot = false;
-    for (mbtn, cn, tf, mut node) in &mut q.mode_q {
-        if mbtn.0 && is_ktc {
-            node.display = Display::None;
-            continue;
-        }
-        node.display = Display::Flex;
+    for (mbtn, cn, tf) in &q.mode_q {
         let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
         if mbtn.0 {
             sell_hot = hot;
@@ -1933,12 +1903,7 @@ pub fn update_shop_ui(
     }
 
     let mut repair_hot = false;
-    for (cn, tf, mut node) in &mut q.repair_mode_q {
-        if is_ktc {
-            node.display = Display::None;
-            continue;
-        }
-        node.display = Display::Flex;
+    for (cn, tf) in &q.repair_mode_q {
         if cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt)) {
             repair_hot = true;
         }
@@ -2017,12 +1982,15 @@ pub fn update_shop_ui(
 
     let mut hovered_entry: Option<(i32, usize)> = None;
     if !rebuilt {
-        for (btn, cn, tf, mut bg, mut border) in &mut q.btns_q {
+        let shop_id = inp.shop.shop_id;
+        for (btn, cn, tf, mut face) in &mut q.btns_q {
             let hot = cursor.is_some_and(|pt| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+            if let Some(entry) = inp.catalog.shops.get(&shop_id).and_then(|v| v.get(btn.entry_index)) {
+                let back = item_back(&entry.preview, &stats, hot);
+                face.set_if_neq(ItemFace { back, glow: item_glow(&entry.preview) });
+            }
             if hot {
-                bg.0 = Color::srgba(0.32, 0.28, 0.14, 0.65);
-                *border = BorderColor::all(BORDER_GOLD);
-                hovered_entry = Some((inp.shop.shop_id, btn.entry_index));
+                hovered_entry = Some((shop_id, btn.entry_index));
                 if buy_active && (released || right_released) {
                     if released {
                         ui_pointer.consume_left();
@@ -2037,7 +2005,6 @@ pub fn update_shop_ui(
                     {
                         let init_qty = 1u16;
                         inp.shop.confirm = Some(ShopConfirmState {
-                            shop_id: inp.shop.shop_id,
                             key: entry.buy_key.clone(),
                             name: entry.name.clone(),
                             unit_price: entry.price,
@@ -2048,9 +2015,6 @@ pub fn update_shop_ui(
                         audio.play_ui(UiSound::WndOpenClose);
                     }
                 }
-            } else {
-                bg.0 = Color::srgba(0.08, 0.08, 0.07, 0.45);
-                *border = BorderColor::all(Color::srgba(0.55, 0.45, 0.22, 0.35));
             }
         }
     }
@@ -2068,7 +2032,6 @@ pub struct ShopConfirmQueries<'w, 's> {
             With<ShopConfirmNameText>,
             Without<ShopConfirmQtyText>,
             Without<ShopConfirmPriceText>,
-            Without<ShopConfirmCurrencyText>,
         ),
     >,
     qty_q: Query<
@@ -2079,7 +2042,6 @@ pub struct ShopConfirmQueries<'w, 's> {
             With<ShopConfirmQtyText>,
             Without<ShopConfirmNameText>,
             Without<ShopConfirmPriceText>,
-            Without<ShopConfirmCurrencyText>,
         ),
     >,
     price_q: Query<
@@ -2090,18 +2052,6 @@ pub struct ShopConfirmQueries<'w, 's> {
             With<ShopConfirmPriceText>,
             Without<ShopConfirmNameText>,
             Without<ShopConfirmQtyText>,
-            Without<ShopConfirmCurrencyText>,
-        ),
-    >,
-    currency_q: Query<
-        'w,
-        's,
-        &'static mut BitmapText,
-        (
-            With<ShopConfirmCurrencyText>,
-            Without<ShopConfirmNameText>,
-            Without<ShopConfirmQtyText>,
-            Without<ShopConfirmPriceText>,
         ),
     >,
     btn_q: Query<
@@ -2128,15 +2078,22 @@ pub fn update_shop_confirm_ui(
     audio: Res<Audio>,
     mut ui_pointer: ResMut<UiPointerState>,
     mut shop: ResMut<ShopState>,
+    windows: Res<MovedWindows>,
+    layout: Res<UiLayoutMetrics>,
     mut q: ShopConfirmQueries,
 ) {
-    use crate::shop_layout::{ConfirmBtn, CONFIRM_CANT_BUY_RGB, CONFIRM_PRICE_RGB};
+    use crate::shop_layout::{ConfirmBtn, CONFIRM_CANT_BUY_RGB, CONFIRM_H, CONFIRM_PRICE_RGB, CONFIRM_W, SHOP_H, SHOP_W};
     if !f.in_game {
         return;
     }
     let is_open = shop.open && shop.confirm.is_some();
+    let shop_at = windows.place(MovableWindow::Shop, &layout);
     for mut node in &mut q.overlay_q {
         node.display = if is_open { Display::Flex } else { Display::None };
+        // In the middle of the shop.
+        let inset = Vec2::new(SHOP_W - CONFIRM_W, SHOP_H - CONFIRM_H) / 2.0 * crate::bag_layout::SCALE;
+        node.left = Val::Px(shop_at.x + inset.x);
+        node.top = Val::Px(shop_at.y + inset.y);
     }
     if !is_open {
         return;
@@ -2249,7 +2206,6 @@ pub fn update_shop_confirm_ui(
         let total = (cfg.unit_price.max(1) as i64).saturating_mul(cfg.qty.max(1) as i64);
         let can_afford = (stats.cash as i64) >= total;
         let qty_str = if cfg.input.is_empty() { "1".to_string() } else { cfg.input.clone() };
-        let currency = if cfg.shop_id == 0 { "Xu" } else { "lượng" };
         let price_color = rgb_u8(if can_afford {
             CONFIRM_PRICE_RGB
         } else {
@@ -2272,11 +2228,6 @@ pub fn update_shop_confirm_ui(
             }
             if t.color != price_color {
                 t.color = price_color;
-            }
-        }
-        for mut t in &mut q.currency_q {
-            if t.text != currency {
-                t.text = currency.to_string();
             }
         }
     }
@@ -2622,7 +2573,6 @@ pub enum MissileMotion {
     Straight,
     /// Cubic Bézier curve `P0 -> C1 -> C2 -> P3` with dynamic tangent orientation `B'(u)`.
     /// Used for authentic VLTK 1 converging trajectories:
-    /// - `MoveKind == 100`: Cửu Cung Phi Tinh (`342`) & Tán Hoa Tiêu (`341`) 5-star converging fan
     /// - `MoveKind == 5` on `form == 3`: Phong Sương Toái Ảnh (`380->331`) 4 frost petals arcing out then converging on target
     /// - `MoveKind == 5` on `form == 0/1`: Phi Long Tại Thiên (`357`), Thiên Hạ Vô Cẩu (`359`), Thiên La Địa Võng (`58`)
     CubicBezier { c1: Vec2, c2: Vec2 },
@@ -2692,7 +2642,7 @@ fn eval_cubic_bezier(p0: Vec2, c1: Vec2, c2: Vec2, p3: Vec2, u: f32) -> (Vec2, V
     (pos, tan)
 }
 
-fn position_spr_effect(
+pub(crate) fn position_spr_effect(
     files: &Files,
     cache: &mut crate::AnimCache,
     images: &mut Assets<Image>,
@@ -2781,7 +2731,7 @@ fn spawn_impact_burst_delayed(
     ));
 }
 
-fn spawn_impact_burst(
+pub(crate) fn spawn_impact_burst(
     commands: &mut Commands,
     files: &Files,
     spr_path: &str,
@@ -2790,6 +2740,42 @@ fn spawn_impact_burst(
     height: i32,
 ) {
     spawn_impact_burst_delayed(commands, files, spr_path, info, "", scene_pos, height, 0.0);
+}
+
+/// Cast sound and cast effect at the caster, without missiles.
+#[allow(clippy::too_many_arguments)]
+fn spawn_cast_effect(
+    commands: &mut Commands,
+    files: &Files,
+    audio: &Audio,
+    sex: i32,
+    skill_id: u16,
+    meta: &crate::hud_ui::SkillMeta,
+    from_scene: Vec2,
+    to_scene: Vec2,
+) {
+    audio.play_skill_sfx(meta.cast_snd(sex));
+    if !meta.pre_cast_spr.is_empty() && files.spr(&meta.pre_cast_spr).is_some() {
+        spawn_impact_burst(
+            commands,
+            files,
+            &meta.pre_cast_spr,
+            AnimInfo::default(),
+            from_scene,
+            10,
+        );
+        // Blink skills (e.g. 710 Mê Ảnh Tung) leave an afterimage at departure AND arrival!
+        if skill_id == 710 && from_scene.distance_squared(to_scene) > 64.0 {
+            spawn_impact_burst(
+                commands,
+                files,
+                &meta.pre_cast_spr,
+                AnimInfo::default(),
+                to_scene,
+                10,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2815,28 +2801,7 @@ fn spawn_skill_visuals(
         return;
     };
     if depth == 0 && base_delay <= 0.0 {
-        audio.play_skill_sfx(meta.cast_snd(sex));
-        if !meta.pre_cast_spr.is_empty() && files.spr(&meta.pre_cast_spr).is_some() {
-            spawn_impact_burst(
-                commands,
-                files,
-                &meta.pre_cast_spr,
-                AnimInfo::default(),
-                from_scene,
-                10,
-            );
-            // Blink skills (e.g. 710 Mê Ảnh Tung) leave an afterimage at departure AND arrival!
-            if skill_id == 710 && from_scene.distance_squared(to_scene) > 64.0 {
-                spawn_impact_burst(
-                    commands,
-                    files,
-                    &meta.pre_cast_spr,
-                    AnimInfo::default(),
-                    to_scene,
-                    10,
-                );
-            }
-        }
+        spawn_cast_effect(commands, files, audio, sex, skill_id, meta, from_scene, to_scene);
     }
     let start_skill_id = meta.effective_start_skill(skill_level);
     if start_skill_id > 0 && start_skill_id != skill_id && depth < 2 {
@@ -3069,7 +3034,7 @@ fn spawn_skill_visuals(
     let aim_dist = aim.length().clamp(96.0, 440.0);
     let aim_unit = aim.normalize();
     let stationary = def.move_kind == 0 || (def.speed == 0 && def.move_kind != 3);
-    let is_homing = def.move_kind == 5 || def.move_kind == 100;
+    let is_homing = def.move_kind == 5;
 
     // Build authentic VLTK 1 missile trajectories: (start, target, delay, motion, duration_override).
     let mut trajectories: Vec<(Vec2, Vec2, f32, MissileMotion, Option<f32>)> = Vec::with_capacity(count);
@@ -3188,8 +3153,8 @@ fn spawn_skill_visuals(
                 }
             }
             // 2: Fan Spread
-            //    - MoveKind == 100 / 5 (342 Cửu Cung Phi Tinh, 341 Tán Hoa Tiêu): 5 stars fan out WIDE then CURVE INWARD & CONVERGE on target!
-            //    - MoveKind == 1 (336 Băng Tung Vô Ảnh, 128 Kháng Long Hữu Hối): crisp straight fan
+            //    - MoveKind == 5: fan out WIDE then CURVE INWARD & CONVERGE on target
+            //    - others (336 Băng Tung Vô Ảnh, 341 Tán Hoa Tiêu, 342 Cửu Cung Phi Tinh, 128 Kháng Long Hữu Hối): crisp straight fan
             2 if count > 1 => {
                 if is_homing {
                     let cone = 92.0_f32.to_radians();
@@ -3491,6 +3456,14 @@ pub fn tick_skill_missiles(
             0.0,
             0,
         );
+    }
+
+    for (skill_id, from_scene, to_scene) in actions.pending_cast_effects.drain(..) {
+        if let Some(meta) = skills.0.get(&skill_id) {
+            spawn_cast_effect(
+                &mut commands, &files, &audio, stats.sex, skill_id, meta, from_scene, to_scene,
+            );
+        }
     }
 
     for (skill_id, target_scene) in actions.pending_hit_impacts.drain(..) {
@@ -3976,6 +3949,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_skills_and_missles_from_client_tree() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -4100,6 +4074,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn authentic_skill_formations_chains_and_weapon_limits_match_vltk1() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         if !root.is_dir() {
@@ -4297,6 +4272,10 @@ mod tests {
         assert_eq!(skills.0[&357].effective_missile_count(20), 4);
         assert_eq!(skills.0[&336].effective_missile_count(1), 1);
         assert_eq!(skills.0[&336].effective_missile_count(20), 5);
+        // cuiyan.lua: 336 has 2 blades at Lv.10 and 3 at Lv.16. Both child skills start at Lv.11.
+        assert_eq!([6, 9, 10, 16, 19].map(|lv| skills.0[&336].effective_missile_count(lv)), [1, 2, 2, 3, 4]);
+        assert_eq!([10, 11].map(|lv| skills.0[&336].effective_collide_skill(lv)), [0, 382]);
+        assert_eq!([10, 11].map(|lv| skills.0[&337].effective_fly_skill(lv)), [0, 338]);
         // VLOFFLINE enemy-targeted curses (Bùa Ngũ Độc/Thiên Nhẫn/Côn Lôn) must NOT self-cast!
         for curse_sid in [20u16, 64, 67, 70, 72, 73, 90, 136, 137, 140, 143, 174, 175, 181] {
             assert!(!skills.0[&curse_sid].is_self_cast(), "curse {curse_sid} must target enemies");

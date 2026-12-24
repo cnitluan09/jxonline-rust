@@ -707,16 +707,16 @@ pub fn apply_hit_element_effects(
         status.apply_poison_damage_reduce(poison_dmg_reduce);
     }
 
-    // Stun (skill stun, equipment stun roll, or PvE lightning default stun).
-    let eq_stun = roll_stun_frames(eval.stun_pct, 18, seed ^ 0x57A1);
-    let mut stun_frames = eval.stun_frames.max(eq_stun);
-    if stun_frames == 0 && elem == Some(crate::player::SkillElement::Light) {
-        stun_frames = default_light_stun_frames;
-    }
-    if stun_frames > 0 {
-        let scaled = status.scale_stun_time(stun_frames, now);
-        let t = apply_time_reduce(scaled, stun_reduce_pct);
-        status.stun_until = status.stun_until.max(now + t.max(1));
+    // Stun (`KNpc::ReceiveDamage` `0x080a1dd0`): equipment adds to chance only; the duration
+    // comes from the skill (`eval.stun_frames`), and an active stun is not extended.
+    let _ = default_light_stun_frames;
+    if now >= status.stun_until && eval.stun_frames > 0 {
+        let stun_frames = roll_stun_frames(eval.stun_pct, eval.stun_frames, seed ^ 0x57A1);
+        if stun_frames > 0 {
+            let scaled = status.scale_stun_time(stun_frames, now);
+            let t = apply_time_reduce(scaled, stun_reduce_pct);
+            status.stun_until = status.stun_until.max(now + t.max(1));
+        }
     }
 }
 
@@ -2327,6 +2327,7 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn gold_npc_templates_load_and_follow_minhphung_defense_and_revive_lifecycle() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
@@ -2401,6 +2402,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn aggressive_npcs_auto_aggro_while_passive_and_safe_zone_stay_calm() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
@@ -2607,6 +2609,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn poison_dot_kill_emits_npc_death_event_with_script_and_drops() {
         let mut npc = NpcInstance {
             id: 42,
@@ -2737,6 +2740,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn wudu_curses_scale_poison_duration_and_reduce_resistance() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else {
@@ -3121,6 +3125,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn npc_template_and_level_data_load_from_npcs_txt() {
         let Ok(root) = DataRoot::open("../../data/server") else {
             return;
@@ -3206,6 +3211,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
     }
 
     #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn npcs_txt_loads_ai_params_skills_and_speeds_hb2r() {
         let root_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         if !root_path.join("settings/NpcS.txt").exists() && !root_path.join("settings/npcs.txt").exists() {

@@ -241,17 +241,34 @@ lua_cb!(cb_del_item, |ctx, lib, l| {
     1
 });
 
-lua_cb!(cb_have_item, |ctx, lib, l| {
+// `LuaGetTaskItemCount` (`0x0812cc30`)
+lua_cb!(cb_get_item_count, |ctx, lib, l| {
     let cnt = read_str(lib, l, 1)
         .and_then(|name| ctx.player.stats.event_items.get(&name).copied())
         .unwrap_or(0);
-    (lib.pushinteger)(l, cnt as i64);
+    (lib.pushinteger)(l, i64::from(cnt));
+    1
+});
+
+// `LuaHaveItem` (`0x0812c7b0`) returns 1 or 0, never the count. Scripts test
+// `HaveItem(x) == 1`, so a count of 2 would stop the quest.
+lua_cb!(cb_have_item, |ctx, lib, l| {
+    let has = read_str(lib, l, 1)
+        .and_then(|name| ctx.player.stats.event_items.get(&name).copied())
+        .is_some_and(|cnt| cnt > 0);
+    (lib.pushinteger)(l, i64::from(has));
     1
 });
 
 lua_cb!(cb_sale, |ctx, lib, l| {
     let shop_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     ctx.outcome.open_shop = Some(shop_id);
+    0
+});
+
+// `LuaFoundryItem` (`0x08128450`): tells the client to open the window.
+lua_cb!(cb_foundry_item, |ctx, _lib, _l| {
+    ctx.outcome.open_enchase = true;
     0
 });
 

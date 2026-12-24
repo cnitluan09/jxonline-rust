@@ -45,11 +45,11 @@ pub struct Channel {
 }
 
 pub const CHANNELS: [Channel; 5] = [
-    Channel { key: "all", label: "Thế giới", short: "Chung", ini: "世界", icon: "世界", open: true },
-    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "队伍", icon: "队伍", open: true },
-    Channel { key: "faction", label: "Phái", short: "Phái", ini: "同门", icon: "门派", open: true },
-    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "附近玩家", icon: "密人", open: false },
-    Channel { key: "tong", label: "Bang", short: "Bang", ini: "同帮", icon: "城市", open: false },
+    Channel { key: "all", label: "Thế giới", short: "Chung", ini: "CH_WORLD", icon: "世界", open: true },
+    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "队伍", open: true },
+    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "门派", open: true },
+    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_NEARBY", icon: "密人", open: false },
+    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "城市", open: false },
 ];
 
 /// Lines of one list, the newest last.
@@ -811,6 +811,7 @@ mod tests {
     const SMALL: Vec2 = Vec2::new(800.0, 600.0);
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_parts_do_not_cover_each_other_at_800x600() {
         let (l, state) = (layout(), ChatState::default());
         let p = l.parts(&state, SMALL);
@@ -825,6 +826,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_frame_grows_upwards_and_stays_in_the_window() {
         let (l, mut state) = (layout(), ChatState::default());
         let before = l.parts(&state, SMALL);
