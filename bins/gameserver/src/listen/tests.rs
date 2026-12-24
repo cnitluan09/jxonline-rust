@@ -81,7 +81,7 @@ fail admin_card_denied
     run("choose 0");
     assert!(run("choose 1").contains("skill 339 20"));
 
-    for (choice, count) in [6, 5, 9, 4, 4].into_iter().enumerate() {
+    for (choice, count) in [5, 9, 4, 4].into_iter().enumerate() {
         run(&use_card);
         assert!(run("choose 2").contains("An Bang"));
         let reply = run(&format!("choose {choice}"));
@@ -109,6 +109,8 @@ fail admin_card_denied
         assert_eq!(restored.stats.have_magic(339), 20);
         assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::admin_card::is_card(it)));
         assert!(restored.stats.bag.iter().any(|it| it.detail == 10 && it.req_level == 80));
+        let dinh_quoc_five: Vec<_> = restored.stats.bag.iter().filter(|it| it.gold_set_id == 33).collect();
+        assert!(dinh_quoc_five.len() >= 5 && dinh_quoc_five.iter().all(|it| !it.magic.is_empty()));
     }
 
     for detail in 0..10 {
@@ -226,7 +228,7 @@ fail admin_card_denied
     };
     run(&use_card);
     run("choose 2");
-    assert!(run("choose 4").contains("không đủ chỗ"));
+    assert!(run("choose 3").contains("không đủ chỗ"));
     assert_eq!(run("inv"), format!("{before}ok inv
 "));
 
@@ -737,6 +739,186 @@ fn nhan_dang_son_loads_with_npcs_traps_and_open_entry() {
     );
 }
 
+#[test]
+fn zero_ne4_ring_cast_uses_resolved_layout_and_weapon_gate() {
+    use crate::player::PlayerSkill;
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/0ne4")).unwrap();
+    let world = world_with_role_from_root("acc", root);
+    let mut account = Some("acc".to_string());
+    let equip = |particular: Option<u16>| {
+        let mut accounts = world.accounts.lock().unwrap();
+        let stats = &mut accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats;
+        stats.skills = vec![PlayerSkill { id: 141, level: 10, exp: 0 }];
+        stats.mana = 500;
+        stats.fight_state = 0;
+        stats.equipped[2] = particular.map(|particular| {
+            let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+            weapon.particular = particular;
+            weapon
+        });
+    };
+    equip(None);
+    assert!(command("cast 141", &mut account, 1, &world).contains("fail wrong_weapon"));
+    equip(Some(1));
+    assert!(command("cast 141", &mut account, 1, &world).contains("fail wrong_weapon"));
+    equip(Some(3));
+    assert_eq!(command("cast 141", &mut account, 1, &world), "fail safe_zone\n");
+    assert!(world.missiles.lock().unwrap().is_empty());
+    world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().stats.fight_state = 1;
+    assert!(command("cast 141", &mut account, 1, &world).contains("ok cast 141"));
+    let missiles = world.missiles.lock().unwrap();
+    assert_eq!(missiles.len(), 16);
+    for (index, missile) in missiles.iter().enumerate() {
+        let angle = std::f64::consts::TAU * index as f64 / missiles.len() as f64;
+        assert!((missile.x - 1.0 - 48.0 * angle.cos()).abs() < 0.001);
+        assert!((missile.y - 1.0 - 48.0 * angle.sin()).abs() < 0.001);
+        assert!(!missile.uses_ar);
+    }
+}
+
+fn test_npc(pw: i32, id: u32, x: i32, y: i32, name: &str) -> NpcInstance {
+    NpcInstance {
+        id,
+        world: pw,
+        template: 1,
+        name: name.into(),
+        base_name: name.into(),
+        script: String::new(),
+        kind: 0,
+        level: 1,
+        elite: 0,
+        can_be_gold: false,
+        gold_type: None,
+        series: 0,
+        treasure: 0,
+        base_treasure: 0,
+        cur_frame: 0,
+        spawn_x: x,
+        spawn_y: y,
+        x,
+        y,
+        hp: 100,
+        hp_max: 100,
+        exp: 10,
+        ar: 10,
+        def: 10,
+        min_dmg: 1,
+        max_dmg: 2,
+        walk_speed: 4,
+        run_speed: 10,
+        attack_frame: 18,
+        cast_frame: 20,
+        ai_mode: 5,
+        ai_params: [0; 9],
+        ai_max_time: 25,
+        vision_radius: 400,
+        active_radius: 400,
+        current_active_radius: 400,
+        skills: [(0, 0); 4],
+        aura_skill: (0, 0),
+        passive_skill: (0, 0),
+        phys_res: 0,
+        fire_res: 0,
+        cold_res: 0,
+        light_res: 0,
+        poison_res: 0,
+        phys_res_max: 0,
+        fire_res_max: 0,
+        cold_res_max: 0,
+        light_res_max: 0,
+        poison_res_max: 0,
+        life_replenish: 0,
+        hit_recover: 0,
+        hurt_frame: 10,
+        base_hp_max: 100,
+        base_exp: 10,
+        base_ar: 10,
+        base_def: 10,
+        base_min_dmg: 1,
+        base_max_dmg: 2,
+        base_walk_speed: 4,
+        base_has_drops: false,
+        base_phys_res: 0,
+        base_fire_res: 0,
+        base_cold_res: 0,
+        base_light_res: 0,
+        base_poison_res: 0,
+        base_phys_res_max: 0,
+        base_fire_res_max: 0,
+        base_cold_res_max: 0,
+        base_light_res_max: 0,
+        base_poison_res_max: 0,
+        base_life_replenish: 0,
+        revive_ticks: 100,
+        has_drops: false,
+        drop_rate_file: String::new(),
+        state: NpcState::Stand,
+        aggro: None,
+        next_attack_tick: 0,
+        patrol_target: None,
+        next_patrol_tick: 0,
+        status: crate::combat::CombatStatus::default(),
+        death_calc_exp: Default::default(),
+        cur_camp: None,
+    }
+}
+
+#[test]
+fn o3fl_configured_areas_spawn_at_target_and_expire() {
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/o3fl")).unwrap();
+    let world = world_with_role_from_root("acc", root);
+    for (id, count, cells, life) in [(138, 10, 1, 5), (148, 1, 2, 9), (362, 1, 3, 4)] {
+        let skill = world.player_tables.skill_def(id).unwrap();
+        assert!(skill.uses_server_missiles());
+        spawn_skill_missiles(
+            &world, "acc", 53, id, 1, 1, 1, 1, 321, 1, None, 1, skill,
+            0, 42, false, 0, 0, None, &Default::default(), [0; 3], 0, 0,
+        );
+        {
+            let missiles = world.missiles.lock().unwrap();
+            assert_eq!(missiles.len(), count);
+            for (index, missile) in missiles.iter().enumerate() {
+                assert_eq!(missile.stationary_area_cells, Some(cells));
+                assert_eq!(missile.life_left, life);
+                assert!((missile.x - 321.0).abs() < 0.001);
+                let offset = (index as f64 - (count - 1) as f64 / 2.0) * 32.0;
+                assert!((missile.y - (1.0 + offset)).abs() < 0.001);
+            }
+        }
+        for frame in 1..life {
+            tick_missiles(&world, u64::from(frame));
+            assert_eq!(world.missiles.lock().unwrap().len(), count);
+        }
+        tick_missiles(&world, u64::from(life));
+        assert!(world.missiles.lock().unwrap().is_empty());
+    }
+    {
+        let mut npcs = world.npcs.lock().unwrap();
+        // Missile center (321, 1) -> cell (10, 0), DmgRange = 3 (`GetNextNpcRound`: dx²+dy² <= 9).
+        npcs.push(test_npc(53, 1, 416, 1, "inside"));  // cell (13, 0) -> 3²+0² = 9 <= 9
+        npcs.push(test_npc(53, 2, 448, 1, "outside")); // cell (14, 0) -> 4²+0² = 16 > 9
+    }
+    let skill = world.player_tables.skill_def(362).unwrap();
+    spawn_skill_missiles(
+        &world, "acc", 53, 362, 1, 1, 1, 1, 321, 1, None, 1, skill,
+        0, 42, false, 20, 0, None, &Default::default(), [0; 3], 0, 0,
+    );
+    for frame in 1..4 {
+        tick_missiles(&world, frame);
+        assert_eq!(world.npcs.lock().unwrap()[0].hp, 100);
+    }
+    tick_missiles(&world, 4);
+    {
+        let npcs = world.npcs.lock().unwrap();
+        assert!(npcs[0].hp < 100);
+        assert_eq!(npcs[1].hp, 100);
+    }
+    assert!(!world.player_tables.skill_def(901).unwrap().uses_server_missiles());
+    assert!(crate::combat::in_missile_damage_cells((-1, 0), (-33, 0), 1, false));
+    assert!(!crate::combat::in_missile_damage_cells((-1, 0), (-33, 32), 1, false));
+    assert!(!crate::combat::in_missile_damage_cells((-1, 0), (0, 0), 0, false));
+}
+
 /// A server with the real item tables, no maps, and one role in game.
 pub(crate) fn world_with_role(acct: &str) -> Option<World> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
@@ -1173,97 +1355,13 @@ fn npcs_ignores_client_coords_and_uses_server_3x3_region() {
         role.y = 1024 * 10 + 100;
         (role.world, role.x, role.y)
     };
-    let make_npc = |id: u32, x: i32, y: i32, name: &str| NpcInstance {
-        id,
-        world: pw,
-        template: 1,
-        name: name.into(),
-        base_name: name.into(),
-        script: String::new(),
-        kind: 0,
-        level: 1,
-        elite: 0,
-        can_be_gold: false,
-        gold_type: None,
-        series: 0,
-        treasure: 0,
-        base_treasure: 0,
-        cur_frame: 0,
-        spawn_x: x,
-        spawn_y: y,
-        x,
-        y,
-        hp: 100,
-        hp_max: 100,
-        exp: 10,
-        ar: 10,
-        def: 10,
-        min_dmg: 1,
-        max_dmg: 2,
-        walk_speed: 4,
-        run_speed: 10,
-        attack_frame: 18,
-        cast_frame: 20,
-        ai_mode: 5,
-        ai_params: [0; 9],
-        ai_max_time: 25,
-        vision_radius: 400,
-        active_radius: 400,
-        current_active_radius: 400,
-        skills: [(0, 0); 4],
-        aura_skill: (0, 0),
-        passive_skill: (0, 0),
-        phys_res: 0,
-        fire_res: 0,
-        cold_res: 0,
-        light_res: 0,
-        poison_res: 0,
-        phys_res_max: 0,
-        fire_res_max: 0,
-        cold_res_max: 0,
-        light_res_max: 0,
-        poison_res_max: 0,
-        life_replenish: 0,
-        hit_recover: 0,
-        hurt_frame: 10,
-        base_hp_max: 100,
-        base_exp: 10,
-        base_ar: 10,
-        base_def: 10,
-        base_min_dmg: 1,
-        base_max_dmg: 2,
-        base_walk_speed: 4,
-        base_has_drops: false,
-        base_phys_res: 0,
-        base_fire_res: 0,
-        base_cold_res: 0,
-        base_light_res: 0,
-        base_poison_res: 0,
-        base_phys_res_max: 0,
-        base_fire_res_max: 0,
-        base_cold_res_max: 0,
-        base_light_res_max: 0,
-        base_poison_res_max: 0,
-        base_life_replenish: 0,
-        revive_ticks: 100,
-        has_drops: false,
-        drop_rate_file: String::new(),
-        state: NpcState::Stand,
-        aggro: None,
-        next_attack_tick: 0,
-        patrol_target: None,
-        next_patrol_tick: 0,
-        status: crate::combat::CombatStatus::default(),
-        death_calc_exp: Default::default(),
-        cur_camp: None,
-    };
     let far_x = px + 512 * 3;
     let far_y = py;
     {
         let mut npcs = world.npcs.lock().unwrap();
-        npcs.push(make_npc(101, px + 50, py + 50, "NearNpc"));
-        npcs.push(make_npc(102, px + 512, py - 1024, "AdjRegionNpc"));
-        npcs.push(make_npc(103, far_x, far_y, "FarNpc"));
+        npcs.push(test_npc(pw, 101, px + 50, py + 50, "NearNpc"));
+        npcs.push(test_npc(pw, 102, px + 512, py - 1024, "AdjRegionNpc"));
+        npcs.push(test_npc(pw, 103, far_x, far_y, "FarNpc"));
     }
     // Client tries to snoop at far_x, far_y with max radius 4000x8000.
     let reply = command(
@@ -2110,11 +2208,11 @@ fn every_trap_blows_up_once_as_sixteen_missiles_90bg() {
         let rx = listen_to_pushes(&world);
         run_cmd(&world, &format!("cast {trap}"));
         let (x, y) = world.missiles.lock().unwrap().iter().map(|m| (m.x as i32, m.y as i32)).next().unwrap();
-        // Outside of 2 cells: nothing happens.
-        add_target(&world, 1, x + 80, y);
+        // CollidRange=2 excludes targets exactly two cells away.
+        add_target(&world, 1, x + 64, y);
         tick_to(&world, 1, 20);
         assert_eq!(live_skills(&world), [trap]);
-        world.npcs.lock().unwrap()[0].x = x + 40;
+        world.npcs.lock().unwrap()[0].x = x + 32;
         tick_to(&world, 21, 21);
         assert_eq!(live_skills(&world), [blast; 16], "{trap}");
         assert!(world.npcs.lock().unwrap()[0].hp < 1_000_000, "{trap}: the trap itself hurts");
@@ -2358,7 +2456,8 @@ fn every_trap_lies_two_cells_in_front_r5mj() {
 fn trap_351_hits_an_enemy_out_of_reach_of_the_feet_r5mj() {
     let Some(world) = world_for_caster(351) else { return };
     world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().dir = 6;
-    add_target(&world, 1, FLY_ORIGIN.0 + 120, FLY_ORIGIN.1);
+    // One cell past the trap, which lies two cells in front of the caster.
+    add_target(&world, 1, FLY_ORIGIN.0 + 96, FLY_ORIGIN.1);
     run_cmd(&world, "cast 351");
     tick_to(&world, 1, 3);
     assert!(world.npcs.lock().unwrap()[0].hp < 1_000_000);

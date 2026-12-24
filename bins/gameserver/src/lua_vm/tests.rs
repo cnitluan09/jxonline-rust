@@ -1,6 +1,40 @@
 use super::*;
 use std::path::Path;
 
+#[test]
+fn uk2n_passive_speed_applies_once_without_weapon_gate() {
+    use crate::player::{action_total_frames, PlayerSkill};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let run_speed = stats.run_speed;
+    assert!(tables.skill_def(252).unwrap().check_weapon(-1).is_err());
+    for (level, speed) in [(1, 12), (10, 28), (20, 46), (30, 65)] {
+        stats.skills = vec![PlayerSkill { id: 252, level, exp: 0 }, PlayerSkill { id: 86, level, exp: 0 }];
+        assert!(stats.refresh_passives(&tables, || &root));
+        assert!(!stats.refresh_passives(&tables, || &root));
+        assert!(stats.stat_line(&tables).contains(&format!(" as={speed} cs={speed} ")));
+        for (skill, base) in [(1, tables.attack_frame), (912, tables.cast_frame)] {
+            assert_eq!(stats.attack_interval_ms(&tables, skill), action_total_frames(base, speed) as u128 * 1000 / 18);
+        }
+        assert_eq!(stats.run_speed, run_speed, "learning aura 86 does not activate it");
+    }
+    stats.skills.clear();
+    assert!(stats.refresh_passives(&tables, || &root));
+    assert!(stats.stat_line(&tables).contains(" as=0 cs=0 "));
+}
+
+#[test]
+fn uk2n_action_frames_clamp_at_integer_limits() {
+    use crate::player::action_total_frames;
+    assert_eq!(action_total_frames(i32::MAX, i32::MIN), i32::MAX);
+    assert_eq!(action_total_frames(18, i32::MAX), 1);
+    assert_eq!(action_total_frames(18, 28), 14);
+}
+
 mod emei;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
@@ -112,6 +146,73 @@ fn cxxc_ladder_validates_board_ids_in_lua() {
         };
         assert_eq!(outcome.ladder_boards, expected, "entry={entry}");
     }
+}
+
+#[test]
+fn zero_ne4_outer_damage_uses_independent_skill_attributes() {
+    use crate::player::SkillDef;
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/0ne4")).unwrap();
+    let tables = PlayerTables::load(&root);
+    for (id, coefficient, uses_ar, bonuses) in [
+        (135, 2, false, (0, 0, 0)),
+        (141, 3, false, (7, 0, 0)),
+        (142, 4, true, (0, 5, 0)),
+        (361, 5, true, (0, 0, 6)),
+    ] {
+        let def = tables.skill_def(id).unwrap();
+        assert_eq!(def.is_use_ar, uses_ar);
+        assert!(def.check_weapon(3).is_ok());
+        assert!(def.check_weapon(103).is_err());
+        for level in [1, 10, 20] {
+            let hit = SkillDef::evaluate_skill_damage(&root, Some(def), id, 100, level, 1);
+            assert_eq!(hit.phys_dmg, 100 + coefficient * level);
+            assert_eq!((hit.deadly_pct, hit.steal_life, hit.steal_mana), bonuses);
+        }
+    }
+}
+
+#[test]
+fn rpek_fire_sources_and_enhancement_are_separate() {
+    use crate::player::{AuraStateBonus, PlayerSkill, SkillDef};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rpek")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let mut weapon = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    weapon.magic = vec![crate::item::MagicLine { attr_id: 162, val: 20, param3: 0 }];
+    stats.equipped[2] = Some(weapon);
+    stats.set_aura_bonus(913, AuraStateBonus {
+        add_fire_dmg: 10,
+        add_fire_magic: 5,
+        fire_enhance_p: 20,
+        ..Default::default()
+    });
+    let learned = [910, 912].map(|id| PlayerSkill { id, level: 1, exp: 0 });
+    let evaluate = |id, level| {
+        let mut hit = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &learned, tables.skill_def(id), id, 100, level, 15, 42,
+        );
+        stats.snapshot_equip_elem_damage(&mut hit);
+        hit
+    };
+    for level in [1, 10, 20] {
+        // `CalcFireAttribDamage` (`0x08092c10`): `fire_enh` (10+20+20=50%) boosts only the
+        // skill's own `firedamage_v` `max` (after `synergy_pct` 50% for 145), NOT `addfiremagic_v` (20),
+        // Energy (15), aura `add_fire_magic` (5), `addfiredamage_v` (30), or aura `add_fire_dmg` (10).
+        let inner = evaluate(145, level);
+        let inner_skill = 15 * level;
+        assert_eq!((inner.elem_dmg, inner.eq_fire), (inner_skill + inner_skill * 50 / 100 + 40, 0));
+        let outer = evaluate(135, level);
+        let outer_skill = 10 * level;
+        assert_eq!((outer.elem_dmg, outer.eq_fire), (outer_skill + outer_skill * 50 / 100, 40));
+    }
+    let unrelated = evaluate(911, 1);
+    assert_eq!((unrelated.elem_dmg, unrelated.eq_fire), (5, 0));
 }
 
 #[test]

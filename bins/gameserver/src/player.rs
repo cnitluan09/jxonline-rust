@@ -200,6 +200,9 @@ pub struct EvaluatedSkillDamage {
     pub ignore_def: i32,
     /// Equipment elemental damage (attrs 122..125) snapshotted at cast time (`KNpc::AppendSkillEffect`, physical skills only).
     pub eq_fire: i32,
+    pub fire_enh: i32,
+    /// Skill's own `firedamage_v` max (after `synergy_pct`), used by `CalcFireAttribDamage` (`0x08092c10`).
+    pub fire_max: i32,
     pub eq_cold: i32,
     pub eq_light: i32,
     pub eq_poison: i32,
@@ -363,19 +366,29 @@ impl SkillDef {
         out
     }
 
-    /// Missile damage radius from `Missles.txt` (`KMissle::GetNpcSearcher` `0x0808bb00` +
-    /// `KRegionSearcher::GetNextNpcRound` `0x0810a4c0`: `nRange` cells at 32px/cell).
-    pub fn aoe_radius(&self) -> f64 {
+    /// Area damage range in grid cells. Zero disables direct splash.
+    pub fn aoe_cells(&self) -> i32 {
         if self.is_passive() || self.is_buff_or_heal() {
-            return 0.0;
+            return 0;
         }
-        if self.missle_dmg_range > 1 {
-            cell_range_to_scene_px(self.missle_dmg_range)
-        } else if self.missle_is_range_dmg {
-            32.0
+        if self.missle_dmg_range > 1 || self.missle_is_range_dmg {
+            self.missle_dmg_range.max(1)
         } else {
-            0.0
+            0
         }
+    }
+
+    pub fn is_stationary_area_missile(&self) -> bool {
+        self.missle_move_kind == 0
+            && self.missle_life_time > 0
+            && matches!(self.missles_form, 0 | 5 | 6)
+            && (self.missle_is_range_dmg || self.missle_auto_explode)
+    }
+
+    pub fn uses_server_missiles(&self) -> bool {
+        self.child_skill_id > 0
+            && !self.client_send
+            && (self.missle_move_kind != 0 || self.is_stationary_area_missile())
     }
 
     /// Flight time in 18 FPS ticks for ranged/thrown projectiles, matching client
@@ -834,7 +847,9 @@ impl SkillDef {
         let mut weapon_enh_phys = 0i32;
         let mut elem_dmg = 0i32;
         let mut passive_elem_dmg = 0i32;
+        let mut weapon_fire = 0i32;
         let mut light_gap = 0i32;
+        let mut fire_max = 0i32;
 
         if is_outer {
             let enh_pct = attrs
@@ -882,25 +897,24 @@ impl SkillDef {
                 if key == "lightingdamage_v" {
                     light_gap = (t.2 - rolled).max(0);
                 }
+                if key == "firedamage_v" && t.0 > 0 {
+                    fire_max = t.2.max(t.0);
+                }
             }
         }
-        // Mirrors `KNpc::CalcColdAttribDamage` (`0x08092810`) and `KNpc::CalcFireAttribDamage` (`0x08092c10`):
-        // - Outer (`is_outer`): add `add*damage_v` only (never `add*magic_v` or Energy).
-        // - Inner (`!is_outer`): add `add*magic_v` only (plus `GetEngergyDamage` for each of cold and fire that the skill has).
         if is_outer {
             for (key, salt) in [
                 ("addcolddamage_v", 0x3302u64),
-                ("addfiredamage_v", 0x3305),
                 ("addlightingdamage_v", 0x3308),
             ] {
                 if let Some(&t) = attrs.get(key) {
                     passive_elem_dmg += Self::roll_triple(t, seed ^ salt);
                 }
             }
+            weapon_fire = attrs.get("addfiredamage_v").map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3305));
         } else {
             for (key, salt) in [
                 ("addcoldmagic_v", 0x3303u64),
-                ("addfiremagic_v", 0x3306),
                 ("addlightingmagic_v", 0x3309),
             ] {
                 if let Some(&t) = attrs.get(key) {
@@ -913,6 +927,11 @@ impl SkillDef {
                 if attrs.get(key).is_some_and(|(v1, _, _)| *v1 > 0) {
                     passive_elem_dmg += energy.max(0);
                 }
+            }
+            if attrs.get("firedamage_v").is_some_and(|(v1, _, _)| *v1 > 0) {
+                passive_elem_dmg += attrs
+                    .get("addfiremagic_v")
+                    .map_or(0, |&t| Self::roll_triple(t, seed ^ 0x3306));
             }
         }
 
@@ -1007,6 +1026,7 @@ impl SkillDef {
                 elem_dmg = (elem_dmg * mult / 100).max(1);
             }
             light_gap = light_gap * mult / 100;
+            fire_max = fire_max * mult / 100;
             if poison_dmg > 0 {
                 poison_dmg = (poison_dmg * mult / 100).max(1);
             }
@@ -1035,6 +1055,9 @@ impl SkillDef {
             has_skill_cold,
             cold_enh,
             add_cold_time: passive_add_cold_time,
+            eq_fire: weapon_fire,
+            fire_enh: attrs.get("fireenhance_p").map_or(0, |&(value, _, _)| value),
+            fire_max,
             ignore_def: attrs.get("ignoredefense_p").map(|(v1, _, _)| (*v1).clamp(0, 100)).unwrap_or(0),
             // Mirrors `jx_linux_y`: deadly strike only applies to physical/outer attacks.
             deadly_pct: if is_outer {
@@ -1108,9 +1131,9 @@ pub const MAX_LEAD_LEVEL: i32 = 100;
 /// Authentic JX1 `KNpc::DoSkill` / `KNpc::DoAttack` frame duration formula:
 /// `nTotalFrame = base_frame * 100 / (100 + speed)` at 18 FPS.
 pub fn action_total_frames(base_frame: i32, speed: i32) -> i32 {
-    let base = base_frame.max(1);
-    let denom = (100 + speed).max(10);
-    (base * 100 / denom).max(1)
+    let base = i64::from(base_frame.max(1));
+    let denom = (100 + i64::from(speed)).max(10);
+    (base * 100 / denom).clamp(1, i64::from(i32::MAX)) as i32
 }
 
 impl PlayerTables {
@@ -2401,8 +2424,17 @@ impl CharacterStats {
         eval.stun_pct += eb.stun_pct.max(0);
         eval.knockback_pct += eb.knockback_pct.max(0);
         eval.fatally_strike_pct += eb.fatally_strike.max(0);
-        let fire_enh: i32 =
-            eb.fire_enhance + self.aura_bonuses.iter().map(|(_, ab)| ab.fire_enhance_p).sum::<i32>();
+        // `KNpc::CalcFireAttribDamage` (`0x08092c10`): `m_CurrentFireEnhance` boosts ONLY the
+        // skill's own `firedamage_v` `max` (`nValue[2]`), NOT `min`, `addfiremagic_v`, Energy,
+        // `addfiredamage_v`, or equipment fire damage.
+        let fire_enh = i64::from(eval.fire_enh)
+            + i64::from(eb.fire_enhance)
+            + self.aura_bonuses.iter().map(|(_, ab)| i64::from(ab.fire_enhance_p)).sum::<i64>();
+        if fire_enh > 0 && eval.fire_max > 0 {
+            let bonus = i64::from(eval.fire_max).saturating_mul(fire_enh) / 100;
+            eval.elem_dmg = (i64::from(eval.elem_dmg).saturating_add(bonus))
+                .min(i64::from(i32::MAX)) as i32;
+        }
         let eq_cold_enh: i32 = eb.cold_enhance.max(0);
         let total_cold_enh: i32 = (eq_cold_enh + eval.cold_enh).max(0);
         // `KNpc::CalcLightAttribDamage` (`0x08092960`): `min += (max - min) * enhance / 100`.
@@ -2418,17 +2450,14 @@ impl CharacterStats {
                 let add = match eval.elem {
                     None => eb.in_phys_dmg,
                     Some(SkillElement::Cold) => eb.in_cold_dmg,
-                    Some(SkillElement::Fire) => eb.in_fire_dmg,
+                    Some(SkillElement::Fire) if eval.fire_max > 0 => eb.in_fire_dmg,
+                    Some(SkillElement::Fire) => 0,
                     Some(SkillElement::Light) => eb.in_light_dmg,
                     Some(SkillElement::Poison) => eb.in_poison_dmg,
                 };
                 eval.elem_dmg += add.max(0);
-                // `CalcFireAttribDamage` (`0x08092c10`): `fire_enhance` boosts fire damage %.
                 // `CalcColdAttribDamage` (`0x08092810`): `cold_enhance` adds to slow frames (`nValue[1]`), NOT damage.
                 // `CalcLightAttribDamage` (`0x08092960`): `light_enhance` pulls min toward max (`apply_light_enhance`), NOT flat %.
-                if fire_enh > 0 && eval.elem == Some(SkillElement::Fire) {
-                    eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
-                }
             }
             if eq_cold_enh > 0 && eval.has_skill_cold {
                 eval.slow_frames = eval.slow_frames.saturating_add(eq_cold_enh as u64);
@@ -2444,15 +2473,7 @@ impl CharacterStats {
             }
             return;
         }
-        eval.eq_fire = eb.fire_dmg.max(0);
-        if fire_enh > 0 {
-            if eval.eq_fire > 0 {
-                eval.eq_fire = (eval.eq_fire as i64 * (100 + fire_enh as i64) / 100) as i32;
-            }
-            if eval.elem == Some(SkillElement::Fire) && eval.elem_dmg > 0 {
-                eval.elem_dmg = (eval.elem_dmg as i64 * (100 + fire_enh as i64) / 100) as i32;
-            }
-        }
+        eval.eq_fire = eval.eq_fire.saturating_add(eb.fire_dmg.max(0));
         eval.eq_cold = eb.cold_dmg.max(0);
         // `CalcColdAttribDamage` (`0x08092810`):
         // - Skill part: `nValue[1] = skill.nValue[1] + m_CurrentColdEnhance`.
@@ -5193,7 +5214,7 @@ mod tests {
         assert_eq!(dusha.missle_dmg_range, 1);
         assert!(!dusha.missle_is_range_dmg);
         assert!(dusha.missle_col_vanish);
-        assert_eq!(dusha.aoe_radius(), 0.0, "Độc Sa Chưởng is single-target");
+        assert_eq!(dusha.aoe_cells(), 0, "Độc Sa Chưởng is single-target");
 
         let u_minh = tables.skills.get(&68).expect("skill 68 U Minh Khô Lâu");
         assert_eq!(u_minh.missle_dmg_range, 1);
@@ -5203,7 +5224,7 @@ mod tests {
         assert_eq!(chu_cap.missle_dmg_range, 2);
         assert!(chu_cap.missle_is_range_dmg);
         assert_eq!(chu_cap.child_skill_num, 2);
-        assert!(chu_cap.aoe_radius() > 0.0, "Chu Cáp Thanh Minh has DmgRange=2 & IsRangeDmg=true in SHXT 2006");
+        assert!(chu_cap.aoe_cells() > 0, "Chu Cáp Thanh Minh has DmgRange=2 & IsRangeDmg=true in SHXT 2006");
     }
 
     #[test]
@@ -5984,6 +6005,32 @@ mod tests {
 
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn phien_vu_attributes_apply_only_while_mounted() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_wood(&tables);
+        let mut horse = crate::item::ItemCatalog::make_horse(7, "Phiên Vũ", 10, "horse012.spr");
+        horse.particular = 7;
+        horse.magic = vec![
+            crate::item::MagicLine { attr_id: 111, val: 100, param3: 0 },
+            crate::item::MagicLine { attr_id: 93, val: 1000, param3: 0 },
+            crate::item::MagicLine { attr_id: 85, val: 500, param3: 0 },
+            crate::item::MagicLine { attr_id: 150, val: 500, param3: 0 },
+            crate::item::MagicLine { attr_id: 114, val: 10, param3: 0 },
+        ];
+        st.equipped[10] = Some(horse);
+        let dismounted = st.compute_equip_bonuses();
+        st.horse = true;
+        let mounted = st.compute_equip_bonuses();
+        assert_eq!(dismounted.speed_pct, 0);
+        assert_eq!(mounted.speed_pct, 100);
+        assert_eq!(mounted.hp, dismounted.hp + 500);
+        assert_eq!(mounted.sp, dismounted.sp + 1000);
+        assert_eq!(mounted.rphy, dismounted.rphy + 10);
+        assert_eq!(mounted.rpois, dismounted.rpois + 10);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn new_magic_attrib_codes_parse_and_apply() {
         let Some(tables) = load_tables() else { return };
         let mut st = CharacterStats::new_wood(&tables);
@@ -6278,13 +6325,13 @@ mod tests {
         };
         let tables = PlayerTables::load(&root);
         if let Some(s82) = tables.skill_def(82) {
-            assert_eq!(s82.aoe_radius(), cell_range_to_scene_px(s82.missle_dmg_range));
+            assert_eq!(s82.aoe_cells(), s82.missle_dmg_range);
         }
         if let Some(s91) = tables.skill_def(91) {
-            assert_eq!(s91.aoe_radius(), cell_range_to_scene_px(s91.missle_dmg_range));
+            assert_eq!(s91.aoe_cells(), s91.missle_dmg_range);
         }
         if let Some(s380) = tables.skill_def(380) {
-            assert_eq!(s380.aoe_radius(), cell_range_to_scene_px(s380.missle_dmg_range));
+            assert_eq!(s380.aoe_cells(), s380.missle_dmg_range);
         }
     }
 

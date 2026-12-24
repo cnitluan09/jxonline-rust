@@ -9,7 +9,7 @@ pub(crate) struct PendingProjectile {
     pub impact_tick: u64,
     pub player_ar: i32,
     pub seed: u64,
-    pub aoe_radius: f64,
+    pub aoe_cells: i32,
     pub uses_ar: bool,
     pub phys_base: i32,
     pub elem_base: i32,
@@ -67,6 +67,7 @@ fn missile_end(m: &ActiveMissile, x: i32, y: i32, reason: &str) -> Option<(u32, 
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveMissile {
     pub mid: u32,
+    pub stationary_area_cells: Option<i32>,
     pub acct: String,
     pub world_id: i32,
     pub skill_id: u16,
@@ -101,8 +102,8 @@ pub(crate) struct ActiveMissile {
     pub age: u32,
     pub life_time: u32,
     pub life_left: u32,
-    pub collid_radius: f64,
-    pub dmg_radius: f64,
+    pub collid_cells: i32,
+    pub dmg_cells: i32,
     pub dmg_interval: u32,
     pub next_dmg_tick: u64,
     pub is_range_dmg: bool,
@@ -677,7 +678,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                 role.stat_dirty = true;
             }
 
-            if proj.aoe_radius > 0.0 {
+            if proj.aoe_cells > 0 {
                 let mut splash_count = 0usize;
                 let splash_phys = ((proj.phys_base * 75) / 100).max(0);
                 let splash_elem = ((proj.elem_base * 75) / 100).max(0);
@@ -689,7 +690,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     {
                         continue;
                     }
-                    if scene_dist(other.x, other.y, tx, ty) > proj.aoe_radius {
+                    if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), proj.aoe_cells) {
                         continue;
                     }
                     let sdmg = compute_npc_hit_damage(
@@ -807,18 +808,17 @@ pub(super) fn spawn_skill_missiles(
     } else {
         0.0
     };
-    let dx = (aim_x - origin_x) as f64;
-    let dy = (aim_y - origin_y) as f64;
+    let dx = f64::from(aim_x) - f64::from(origin_x);
+    let dy = f64::from(aim_y) - f64::from(origin_y);
     let base_angle = if dx != 0.0 || dy != 0.0 {
         dy.atan2(dx)
     } else {
         0.0
     };
-    let collid_radius =
-        crate::player::cell_range_to_scene_px(sdef.missle_collid_range.max(1)).max(24.0);
-    let dmg_radius =
-        crate::player::cell_range_to_scene_px(sdef.missle_dmg_range.max(1)).max(collid_radius);
+    let collid_cells = sdef.missle_collid_range.max(0);
+    let dmg_cells = sdef.missle_dmg_range.max(0);
     let dmg_interval = sdef.missle_dmg_interval;
+    let stationary_area_cells = sdef.is_stationary_area_missile().then_some(sdef.missle_dmg_range);
     // `KSkill::CastExtractiveLineMissle` (`0x08106c30`): the arc comes down at the aim point.
     let height_speed = if sdef.missle_move_kind == MOVE_PARABOLA && sdef.missle_speed > 0 {
         ((dx.hypot(dy).round() as i32) / sdef.missle_speed - 1) * sdef.missle_z_acc / 2
@@ -847,8 +847,13 @@ pub(super) fn spawn_skill_missiles(
                 let perp = base_angle + std::f64::consts::FRAC_PI_2;
                 let step = (sdef.param1.abs().max(24)) as f64;
                 let offset = (i as f64 - (count as f64 - 1.0) * 0.5) * step;
-                let px = origin_x as f64 + perp.cos() * offset;
-                let py = origin_y as f64 + perp.sin() * offset;
+                let (anchor_x, anchor_y) = if stationary_area_cells.is_some() {
+                    (aim_x, aim_y)
+                } else {
+                    (origin_x, origin_y)
+                };
+                let px = anchor_x as f64 + perp.cos() * offset;
+                let py = anchor_y as f64 + perp.sin() * offset;
                 (px, py, base_angle, px, py, 0.0)
             }
             // 1: SKILL_MF_Line — parallel/staggered along aim direction
@@ -966,6 +971,7 @@ pub(super) fn spawn_skill_missiles(
         }
         missiles.push(ActiveMissile {
             mid,
+            stationary_area_cells,
             acct: acct.to_string(),
             world_id,
             skill_id,
@@ -995,8 +1001,8 @@ pub(super) fn spawn_skill_missiles(
             age: 0,
             life_time: total_life,
             life_left: total_life,
-            collid_radius,
-            dmg_radius,
+            collid_cells,
+            dmg_cells,
             dmg_interval,
             next_dmg_tick: if dmg_interval > 0 { now } else { u64::MAX },
             is_range_dmg: sdef.missle_is_range_dmg,
@@ -1388,11 +1394,13 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             // `KMissle::DoCollision` (`0x0808c670`) runs once per collision step. A piercing
             // missile takes one step for each cell with a target: `(cell, contact point, target)`.
             let steps_by_cell =
-                m.exact.is_some() && m.move_kind != 0 && !m.col_vanish && m.collid_radius <= 32.0;
+                m.exact.is_some() && m.move_kind != 0 && !m.col_vanish && m.collid_cells < 2;
             let mut steps: Vec<((i32, i32), (i32, i32), u32)> = Vec::new();
             // Mirrors `KMissle::ProcessCollision()` (`0x0808ca10`): only resolve server collision
             // when `m_byClientSend == 0`, and respect `m_ulDamageInterval` (`0x0808c950`).
-            if !vanished && !m.client_send && can_damage && in_reach {
+            let expiry_only =
+                m.exact.is_none() && m.stationary_area_cells.is_some() && !m.is_range_dmg;
+            if !vanished && !m.client_send && can_damage && in_reach && !expiry_only {
                 for npc in npcs.iter_mut() {
                     if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
                         continue;
@@ -1400,23 +1408,11 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     if m.hit_ids.contains(&npc.id) {
                         continue;
                     }
-                    // Swept segment distance `(prev_x, prev_y) -> (m.x, m.y)` prevents tunneling.
-                    let seg_dx = m.x - prev_x;
-                    let seg_dy = m.y - prev_y;
-                    let seg_len_sq = seg_dx * seg_dx + seg_dy * seg_dy;
-                    let t = if seg_len_sq > 0.001 {
-                        (((npc.x as f64 - prev_x) * seg_dx + (npc.y as f64 - prev_y) * seg_dy)
-                            / seg_len_sq)
-                            .clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
-                    let cx_pt = prev_x + seg_dx * t;
-                    let cy_pt = prev_y + seg_dy * t;
-                    let dist_sq = (npc.x as f64 - cx_pt).powi(2) + (npc.y as f64 - cy_pt).powi(2);
-                    if dist_sq > m.collid_radius * m.collid_radius {
+                    let Some((cx_pt, cy_pt)) = crate::combat::skill_cell_contact(
+                        (prev_x, prev_y), (m.x, m.y), (npc.x, npc.y), m.collid_cells,
+                    ) else {
                         continue;
-                    }
+                    };
                     m.hit_ids.push(npc.id);
                     collided_npc = Some(npc.id);
                     collided_pos = Some((npc.x, npc.y));
@@ -1586,14 +1582,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 m.hit_ids.clear();
             }
 
-            // On vanish or expiry, trigger `ProcessCollision` around `(ex_x, ex_y)`.
-            // `KMissle::CheckCollision` (`0x0808ca60`): on any NPC collision (even when
-            // `ColVanish = 1` and `IsRangeDmg = 0`), still process damage across `m_nDamageRange`
-            // centered on the collided NPC's cell when `m_nDamageRange == 1`.
-            if (vanished && (m.is_range_dmg || collided_npc.is_some()))
-                || (!vanished && m.life_left == 0 && m.auto_explode && explode_ready)
+            // Explode on collision or expiry according to the projectile flags.
+            if !m.client_send
+                && ((vanished && (m.is_range_dmg || collided_npc.is_some()))
+                    || (!vanished && m.life_left == 0 && m.auto_explode && explode_ready))
             {
-                let (ex_x, ex_y) = if m.dmg_radius <= 32.0 {
+                let (ex_x, ex_y) = if m.dmg_cells == 1 {
                     collided_pos.unwrap_or((mx, my))
                 } else {
                     (mx, my)
@@ -1605,7 +1599,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     if m.hit_ids.contains(&npc.id) {
                         continue;
                     }
-                    if scene_dist(npc.x, npc.y, ex_x, ex_y) > m.dmg_radius {
+                    if !crate::combat::in_missile_damage_cells((ex_x, ex_y), (npc.x, npc.y), m.dmg_cells, collided_pos.is_some()) {
                         continue;
                     }
                     m.hit_ids.push(npc.id);
