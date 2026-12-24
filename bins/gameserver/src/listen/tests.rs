@@ -1858,3 +1858,50 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     drop(world);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn vip_skillbook_preserves_saved_emei_skills_vuwa() {
+    let path = std::env::temp_dir().join(format!("jx-vuwa-vip-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    let tables = PlayerTables::load(&DataRoot::open(&path).unwrap());
+    let mut stats = CharacterStats::new_wood(&tables);
+    let saved = [
+        PlayerSkill { id: 712, level: 3, exp: 17 },
+        PlayerSkill { id: 1061, level: 5, exp: 29 },
+        PlayerSkill { id: 1062, level: 0, exp: 0 },
+        PlayerSkill { id: 1114, level: 7, exp: 43 },
+    ];
+    let snapshot = |stats: &CharacterStats| {
+        stats.skills.iter().map(|skill| (skill.id, skill.level, skill.exp)).collect::<Vec<_>>()
+    };
+    for faction in ["峨嵋派", "emei", "ngami"] {
+        stats.skills = saved.to_vec();
+        stats.skills.push(PlayerSkill { id: 53, level: 1, exp: 19 });
+        assert!(!has_vip_skillbook(&stats, faction));
+        rebuild_vip_skillbook(&mut stats, faction);
+        for skill in &saved {
+            let kept = stats.skills.iter().find(|entry| entry.id == skill.id).expect("saved skill lost");
+            assert_eq!((kept.level, kept.exp), (skill.level, skill.exp));
+        }
+        assert_eq!(stats.skills.iter().find(|skill| skill.id == 53).unwrap().exp, 19);
+        assert!(has_vip_skillbook(&stats, faction), "saved skills must not trigger another reset");
+        let once = snapshot(&stats);
+        rebuild_vip_skillbook(&mut stats, faction);
+        assert_eq!(snapshot(&stats), once);
+        stats.learn_magic(9999, 7);
+        assert!(!has_vip_skillbook(&stats, faction), "unrecognized skills still need repair");
+        rebuild_vip_skillbook(&mut stats, faction);
+        assert_eq!(stats.have_magic(9999), -1);
+        assert_eq!(snapshot(&stats), once);
+    }
+    stats.skills.clear();
+    rebuild_vip_skillbook(&mut stats, "emei");
+    for skill in &saved { assert_eq!(stats.have_magic(skill.id), -1); }
+    for faction in ["shaolin", "tianwang", "tangmen", "wudu", "cuiyan", "gaibang", "tianren", "wudang", "kunlun"] {
+        stats.skills = saved.to_vec();
+        rebuild_vip_skillbook(&mut stats, faction);
+        for skill in &saved { assert_eq!(stats.have_magic(skill.id), -1, "{faction}"); }
+        assert!(has_vip_skillbook(&stats, faction), "{faction}");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}

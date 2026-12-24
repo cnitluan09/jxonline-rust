@@ -62,6 +62,25 @@ class EmeiSyncTest(unittest.TestCase):
             with self.subTest(row=row), self.assertRaises(ValueError):
                 patched(source)
 
+    def test_indented_or_wrapped_support_header_is_patched(self):
+        for header in [b"  tbAllSkill = {", b"tbAllSkill =\n{"]:
+            source = BEFORE.replace(b"tbAllSkill = {", header)
+            expected = AFTER.replace(b"tbAllSkill = {", header)
+            with self.subTest(header=header):
+                self.assertEqual(patched(source), expected)
+                self.assertEqual(patched(expected), expected)
+
+    def test_unrecognized_support_declaration_does_not_partially_write(self):
+        source = BEFORE.replace(b"tbAllSkill = {", b"local tbAllSkill = {")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / SCRIPT
+            path.parent.mkdir(parents=True)
+            path.write_bytes(source)
+            with self.assertRaises(ValueError):
+                sync(root)
+            self.assertEqual(path.read_bytes(), source)
+
     def test_check_and_repeated_sync(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

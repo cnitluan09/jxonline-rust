@@ -42,8 +42,10 @@ def patch_add_em(content: bytes) -> bytes:
 
 def patch_support_list(content: bytes) -> bytes:
     # tbAllSkill là phần mở rộng server; bản client SHXT gốc không có bảng này.
-    headers = list(re.finditer(rb"(?m)^tbAllSkill[ \t]*=[ \t]*\{", content))
+    headers = list(re.finditer(rb"(?m)^[ \t]*tbAllSkill[ \t]*=\s*\{", content))
     if not headers:
+        if re.search(rb"\btbAllSkill\b", content):
+            raise ValueError("Có tham chiếu tbAllSkill nhưng không nhận diện được khai báo; không ghi")
         return content
     if len(headers) != 1:
         raise ValueError("Có nhiều bảng tbAllSkill; không ghi")

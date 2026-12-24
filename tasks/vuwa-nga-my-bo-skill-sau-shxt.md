@@ -55,14 +55,16 @@ python3 scripts/sync_emei_shxt.py data/server --check
   cấp 9x, mở khóa, callback cũ, toàn bộ chín phái còn lại và round-trip role đã có các kỹ năng này.
 - Test Lua VM chạy script SHXT gốc và runtime đã đồng bộ, kiểm tra không cấp mới/nâng cấp bốn kỹ năng đời sau,
   vẫn có `328`, `380`, `332`. Test tự bỏ qua khi không có dữ liệu.
+- Nhánh dựng kỹ năng cho tài khoản thử nghiệm/VIP giữ nguyên cấp và EXP của bốn kỹ năng Nga My đã có, kể cả cấp 0. Các kỹ năng này không làm vòng dựng kỹ năng lặp lại; kỹ năng chưa nhận diện vẫn được xử lý như trước và nhân vật mới không được cấp kỹ năng đời sau. Có test cho ba tên Nga My và chín phái khác.
+- Công cụ nhận diện khai báo `tbAllSkill` thụt lề hoặc xuống dòng sau dấu `=`; nếu có tham chiếu bảng nhưng không nhận diện được khai báo thì từ chối trước khi ghi.
 - Test Python kiểm tra chỉ sửa Nga My, BOM/CRLF, dữ liệu SHXT không cần đổi, tính lặp lại,
   `--check`, giữ nguyên file khi gặp lệnh phụ trên cùng dòng hoặc danh sách hỗ trợ chưa nhận diện.
 
 Kết quả kiểm chứng:
 
-- `cargo test -p gameserver`: 221 test đạt, 0 lỗi, không bỏ qua test; gồm bốn test `vuwa`.
-- `python3 -m unittest discover -s scripts -p 'test_sync_emei_shxt.py'`: tám test đạt.
-- `python3 -m unittest discover -s scripts -p 'test_sync_*shxt.py'`: 15 test đạt, gồm cả bảy test đồng bộ Thiên Nhẫn từ `u33b`.
+- `cargo test -p gameserver`: 227 test đạt, 0 lỗi, không bỏ qua test; gồm năm test `vuwa`.
+- `python3 -m unittest discover -s scripts -p 'test_sync_emei_shxt.py'`: mười test đạt.
+- `python3 -m unittest discover -s scripts -p 'test_sync_*shxt.py'`: 17 test đạt, gồm cả bảy test đồng bộ Thiên Nhẫn từ `u33b`.
 - `python3 scripts/sync_emei_shxt.py data/server --check`: 0 file cần sửa sau khi áp dụng.
 - `git diff --check`: đạt.
 
