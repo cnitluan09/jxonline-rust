@@ -267,8 +267,14 @@ impl SkillMeta {
         }
     }
 
+    /// Tang Men (Đường Môn) traps: laid in front of the caster, without a target.
+    pub fn is_trap(&self) -> bool {
+        matches!(self.id, 303 | 345 | 347 | 349 | 351)
+    }
+
     pub fn is_self_cast(&self) -> bool {
         self.skill_style == 2
+            || self.is_trap()
             || self.is_aura
             || self.missles_form == 3
             || ((self.target_self || self.target_ally) && !self.target_enemy)
@@ -1272,6 +1278,8 @@ pub struct HudActions {
     pub open_shop: bool,
     pub use_potion: Option<u8>,
     pub pending_missiles: Vec<(u16, Vec2, Vec2)>,
+    /// Casts whose missiles come from the server: only the cast sound and effect are shown.
+    pub pending_cast_effects: Vec<(u16, Vec2, Vec2)>,
     pub pending_hit_impacts: Vec<(u16, Vec2)>,
     pub pending_buffs: Vec<u16>,
     pub cast_skill: Option<u16>,

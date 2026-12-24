@@ -2622,7 +2622,6 @@ pub enum MissileMotion {
     Straight,
     /// Cubic Bézier curve `P0 -> C1 -> C2 -> P3` with dynamic tangent orientation `B'(u)`.
     /// Used for authentic VLTK 1 converging trajectories:
-    /// - `MoveKind == 100`: Cửu Cung Phi Tinh (`342`) & Tán Hoa Tiêu (`341`) 5-star converging fan
     /// - `MoveKind == 5` on `form == 3`: Phong Sương Toái Ảnh (`380->331`) 4 frost petals arcing out then converging on target
     /// - `MoveKind == 5` on `form == 0/1`: Phi Long Tại Thiên (`357`), Thiên Hạ Vô Cẩu (`359`), Thiên La Địa Võng (`58`)
     CubicBezier { c1: Vec2, c2: Vec2 },
@@ -2692,7 +2691,7 @@ fn eval_cubic_bezier(p0: Vec2, c1: Vec2, c2: Vec2, p3: Vec2, u: f32) -> (Vec2, V
     (pos, tan)
 }
 
-fn position_spr_effect(
+pub(crate) fn position_spr_effect(
     files: &Files,
     cache: &mut crate::AnimCache,
     images: &mut Assets<Image>,
@@ -2781,7 +2780,7 @@ fn spawn_impact_burst_delayed(
     ));
 }
 
-fn spawn_impact_burst(
+pub(crate) fn spawn_impact_burst(
     commands: &mut Commands,
     files: &Files,
     spr_path: &str,
@@ -2790,6 +2789,42 @@ fn spawn_impact_burst(
     height: i32,
 ) {
     spawn_impact_burst_delayed(commands, files, spr_path, info, "", scene_pos, height, 0.0);
+}
+
+/// Cast sound and cast effect at the caster, without missiles.
+#[allow(clippy::too_many_arguments)]
+fn spawn_cast_effect(
+    commands: &mut Commands,
+    files: &Files,
+    audio: &Audio,
+    sex: i32,
+    skill_id: u16,
+    meta: &crate::hud_ui::SkillMeta,
+    from_scene: Vec2,
+    to_scene: Vec2,
+) {
+    audio.play_skill_sfx(meta.cast_snd(sex));
+    if !meta.pre_cast_spr.is_empty() && files.spr(&meta.pre_cast_spr).is_some() {
+        spawn_impact_burst(
+            commands,
+            files,
+            &meta.pre_cast_spr,
+            AnimInfo::default(),
+            from_scene,
+            10,
+        );
+        // Blink skills (e.g. 710 Mê Ảnh Tung) leave an afterimage at departure AND arrival!
+        if skill_id == 710 && from_scene.distance_squared(to_scene) > 64.0 {
+            spawn_impact_burst(
+                commands,
+                files,
+                &meta.pre_cast_spr,
+                AnimInfo::default(),
+                to_scene,
+                10,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2815,28 +2850,7 @@ fn spawn_skill_visuals(
         return;
     };
     if depth == 0 && base_delay <= 0.0 {
-        audio.play_skill_sfx(meta.cast_snd(sex));
-        if !meta.pre_cast_spr.is_empty() && files.spr(&meta.pre_cast_spr).is_some() {
-            spawn_impact_burst(
-                commands,
-                files,
-                &meta.pre_cast_spr,
-                AnimInfo::default(),
-                from_scene,
-                10,
-            );
-            // Blink skills (e.g. 710 Mê Ảnh Tung) leave an afterimage at departure AND arrival!
-            if skill_id == 710 && from_scene.distance_squared(to_scene) > 64.0 {
-                spawn_impact_burst(
-                    commands,
-                    files,
-                    &meta.pre_cast_spr,
-                    AnimInfo::default(),
-                    to_scene,
-                    10,
-                );
-            }
-        }
+        spawn_cast_effect(commands, files, audio, sex, skill_id, meta, from_scene, to_scene);
     }
     let start_skill_id = meta.effective_start_skill(skill_level);
     if start_skill_id > 0 && start_skill_id != skill_id && depth < 2 {
@@ -3069,7 +3083,7 @@ fn spawn_skill_visuals(
     let aim_dist = aim.length().clamp(96.0, 440.0);
     let aim_unit = aim.normalize();
     let stationary = def.move_kind == 0 || (def.speed == 0 && def.move_kind != 3);
-    let is_homing = def.move_kind == 5 || def.move_kind == 100;
+    let is_homing = def.move_kind == 5;
 
     // Build authentic VLTK 1 missile trajectories: (start, target, delay, motion, duration_override).
     let mut trajectories: Vec<(Vec2, Vec2, f32, MissileMotion, Option<f32>)> = Vec::with_capacity(count);
@@ -3188,8 +3202,8 @@ fn spawn_skill_visuals(
                 }
             }
             // 2: Fan Spread
-            //    - MoveKind == 100 / 5 (342 Cửu Cung Phi Tinh, 341 Tán Hoa Tiêu): 5 stars fan out WIDE then CURVE INWARD & CONVERGE on target!
-            //    - MoveKind == 1 (336 Băng Tung Vô Ảnh, 128 Kháng Long Hữu Hối): crisp straight fan
+            //    - MoveKind == 5: fan out WIDE then CURVE INWARD & CONVERGE on target
+            //    - others (336 Băng Tung Vô Ảnh, 341 Tán Hoa Tiêu, 342 Cửu Cung Phi Tinh, 128 Kháng Long Hữu Hối): crisp straight fan
             2 if count > 1 => {
                 if is_homing {
                     let cone = 92.0_f32.to_radians();
@@ -3491,6 +3505,14 @@ pub fn tick_skill_missiles(
             0.0,
             0,
         );
+    }
+
+    for (skill_id, from_scene, to_scene) in actions.pending_cast_effects.drain(..) {
+        if let Some(meta) = skills.0.get(&skill_id) {
+            spawn_cast_effect(
+                &mut commands, &files, &audio, stats.sex, skill_id, meta, from_scene, to_scene,
+            );
+        }
     }
 
     for (skill_id, target_scene) in actions.pending_hit_impacts.drain(..) {
