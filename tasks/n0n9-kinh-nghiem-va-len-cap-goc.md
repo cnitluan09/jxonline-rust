@@ -11,7 +11,7 @@ owner:
 
 ## Bối cảnh
 
-`PlayerStats::add_exp` trong `bins/gameserver/src/player.rs` giữ EXP dư và dùng vòng while để lên nhiều cấp trong một lần cộng. `shift_level` cập nhật điểm, max tài nguyên và EXP cấp tiếp; Lua và thưởng chiến đấu có thể dùng các đường khác nhau.
+`CharacterStats::add_exp` trong `bins/gameserver/src/player.rs` giữ EXP dư và dùng vòng while để lên nhiều cấp trong một lần cộng. `shift_level` cập nhật điểm, max tài nguyên và EXP cấp tiếp; Lua và thưởng chiến đấu có thể dùng các đường khác nhau.
 
 Mã giả lưu sẵn của `KPlayer::LevelUp` đặt m_nExp về 0 ở đầu; `DirectAddExp` kiểm tra ngưỡng rồi gọi LevelUp một lần. Phải xác minh cả AddExp, phân phối tổ đội và Lua trước khi áp cùng quy tắc cho mọi nguồn EXP; không nhập giới hạn cấp hoặc chuyển sinh từ 6.0 vào SHXT.
 
