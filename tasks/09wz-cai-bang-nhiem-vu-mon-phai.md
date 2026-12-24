@@ -4,7 +4,7 @@ type: epic
 priority: 2
 parent: 0uix
 deps: []
-owner:
+owner: cnitluan09
 ---
 
 # [Nhiệm vụ] Cái Bang: chuỗi nhiệm vụ môn phái đến cấp 90 và F12
