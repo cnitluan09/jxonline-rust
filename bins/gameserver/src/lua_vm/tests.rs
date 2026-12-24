@@ -606,6 +606,7 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
                     if out.dialog.is_none()
                         && out.open_shop.is_none()
                         && !out.open_box
+                        && !out.open_enchase
                         && !out.open_datau
                         && out.messages.is_empty()
                         && out.warped.is_none()
@@ -1921,6 +1922,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        bench: None,
     };
     unsafe {
         let lib = ctx.lib;
@@ -2106,6 +2108,7 @@ end
         player: &mut pv,
         outcome: ScriptOutcome::default(),
         str_stack: Vec::new(),
+        bench: None,
     };
     unsafe {
         let lib = ctx.lib;
