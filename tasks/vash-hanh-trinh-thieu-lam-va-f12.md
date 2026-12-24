@@ -17,16 +17,16 @@ Thuộc epic `hrw7`. Giữ logic nhiệm vụ trong Lua VM, không chuyển thà
 
 ## Việc cần làm
 
-1. Viết integration test dựa trên `bins/gameserver/src/cuiyan_quest_tests.rs`, Lua VM, map/world và quest_guide. Cho phép chuẩn bị cấp/tiền/trang bị đầu bài; sau đó đi dialog/kill/loot/obj/trap qua sự kiện thật, tăng cấp bằng API hợp lệ khi cần. Không gọi SetTask/SetTaskTemp/gán faction để thay giải nhiệm vụ hoặc trả lời bài hỏi.
+1. Dùng helper chung `bins/gameserver/src/quest_walk.rs` (data, Walk, QuestMaps), đã có trên main từ c597880; tham khảo cách dùng trong cuiyan_quest_tests.rs và wudang_quest_tests.rs. Không sao chép helper riêng hoặc khôi phục bản Walk cũ trong test Thúy Yên. Cho phép chuẩn bị cấp/tiền/trang bị và danh vọng đầu bài bằng API hợp lệ; ghi rõ mức danh vọng, giữ nguyên luật gốc rồi đi dialog/kill/loot/obj/trap qua sự kiện thật, tăng cấp bằng API hợp lệ khi cần. Không gọi SetTask/SetTaskTemp/gán faction để thay giải nhiệm vụ hoặc trả lời bài hỏi.
 2. Đi qua nhập môn,10/20/30/40/50, xuất sư, ký danh,90 nhánh kỹ năng255 và trở về theo thứ tự đã chứng minh hợp lệ. Hai kết thúc245/255 kiểm tra bằng luồng riêng; không bắt cùng một nhân vật nhận hai thưởng loại trừ nhau.
-3. Sau mỗi sự kiện kiểm tra task/item/skill/camp/faction và mục tiêu F12/map/tầng/tọa độ. Bao phủ quiz đúng/sai/thử lại, item mất/lấy lại theo gốc, save/reload và đối thoại lặp. Không chỉ chuẩn bị fixture mỗi đoạn rồi gọi là một hành trình liên tục.
+3. Trước khi nhận nhiệm vụ 90, xác nhận mức danh vọng hiện tại qua API/Lua gốc và kiểm tra đủ ngưỡng cấp danh vọng 5. Có case ngay dưới ngưỡng bị từ chối; không đặt task 122 để thay bước nhận hoặc hạ điều kiện danh vọng để test đi qua. Sau mỗi sự kiện kiểm tra task/item/skill/camp/faction và mục tiêu F12/map/tầng/tọa độ. Bao phủ quiz đúng/sai/thử lại, item mất/lấy lại theo gốc, save/reload và đối thoại lặp. Không chỉ chuẩn bị fixture mỗi đoạn rồi gọi là một hành trình liên tục.
 4. Thử từ nhân vật mới trong game theo cùng hành trình, ghi từng đoạn/kết quả vào task/PR và chỉ tick phần đã quan sát; test tự động không thay cho bước thử game. Nếu chưa thử, giữ điều kiện đó chưa tick và báo rõ.
 5. Chạy test gameserver và công cụ đồng bộ; giữ các phái khác và không mở skill 709/1055/1056 hoặc menu 120/150. Thiếu dữ liệu có thể skip rõ theo repo nhưng không coi skip là đã kiểm chứng end-to-end hoặc bộ test đã đạt đầy đủ.
 
 ## Hoàn thành khi
 
 - [ ] Một test đi liên tục từ nhập môn tới thưởng kỹ năng90 và trở về, không Thẻ Admin/gán task/biến tạm/faction thủ công giữa đoạn.
-- [ ] F12 đúng sau mỗi bước; nhánh245 kiểm tra riêng, save/reload/nộp lại/quiz được kiểm tra.
+- [ ] F12 đúng sau mỗi bước; nhánh 245 kiểm tra riêng, save/reload/nộp lại/quiz và danh vọng dưới/đủ ngưỡng được kiểm tra.
 - [ ] Đã đi thử trong game từ nhân vật mới và ghi đủ kết quả; phần chưa thử chưa tick.
 - [ ] Test gameserver và đồng bộ đạt; không gọi skip là kiểm chứng gameplay.
 

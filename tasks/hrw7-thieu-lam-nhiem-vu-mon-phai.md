@@ -15,6 +15,8 @@ Một nhân vật hệ Kim đi từ nhập môn đến thưởng 90 bằng Lua, 
 
 Hiện trạng Rust được đối chiếu trên main `273dce205eb9996b325e18fc492b122831157910`: `bins/gameserver/src/quest_guide.rs` có tên NPC/tier Thiếu Lâm nhưng chưa có luồng mục tiêu từng bước tương đương Ngũ Độc/Thúy Yên. Hạ tầng mẫu là active_sect_objective/cuiyan_objective, `bins/gameserver/src/cuiyan_quest_tests.rs` và `scripts/sync_thuy_yen.py`; chỉ tái sử dụng hạ tầng, không sao chép luật nhiệm vụ phái khác.
 
+Lượt review đối chiếu thêm main `0493a216cfe1133e0c9818431c6cac0f07c9bd78`: test môn phái đã dùng helper chung `bins/gameserver/src/quest_walk.rs` (data, Walk, QuestMaps), được tách ra từ c597880. Task tích hợp phải dùng helper này, tham khảo hai bộ test Thúy Yên/Võ Đang thay vì sao chép Walk cũ. Mô tả hiện trạng và kết quả full test ở baseline 273dce2 phía trên vẫn là ghi nhận lịch sử, chưa được coi là kết quả test main mới.
+
 ## Nguồn đã đối chiếu
 
 Đã đọc add_sl từ `data/client/script/global/skills_table.lua`. Client có Lua kỹ năng nhưng không có các script NPC tương ứng; đã thông báo người dùng trước khi đọc đúng mười file sau từ `data/server/script/` để đối chiếu tiến trình:
@@ -36,7 +38,7 @@ Nguồn core duy nhất là `re/dump/jx_linux_y`. Phiên lập kế hoạch khô
 
 ## Chuỗi và các điểm cần xử lý
 
-Task chính là7, thường mã hóa cấp*256+bước. Ký danh dùng byte 2 task 38, nhiệm vụ90 dùng task 122. Các mốc sau để đối chiếu, không thay thế script/producer chi tiết:
+Task chính là 7, thường mã hóa cấp*256+bước. Ký danh dùng byte 2 task 38, nhiệm vụ 90 dùng task 122. Các mốc sau để đối chiếu, không thay thế script/producer chi tiết:
 
 | Đoạn | Trạng thái kết thúc | Kỹ năng/điều kiện |
 | --- | --- | --- |
@@ -54,7 +56,7 @@ Task chính là7, thường mã hóa cấp*256+bước. Ký danh dùng byte 2 ta
 Các điểm quan trọng cho task con:
 
 - Tiếp dẫn go gọi add_sl(GetLevel()), có thể cấp vượt tiến trình khi nhập môn cấp cao. Ngưỡng add_sl của client là mốc nhiệm vụ 10/20/30/40/50/60/70/90, không phải quyền bỏ qua nhiệm vụ theo cấp nhân vật. Giữ cấp/EXP skill đã có, không reset bằng thao tác cấp lại.
-- Nhiệm vụ20 cần truy producer từ+64 tới+128; không tự diễn giải các số đó thành số lần kill. Nhiệm vụ40 dùng TaskTemp(43): đúng năm câu mới thưởng, cuối lần kiểm tra xóa biến tạm; test sai/thử lại và hai người làm xen kẽ.
+- Nhiệm vụ 20 cần truy producer từ+64 tới+128; không tự diễn giải các số đó thành số lần kill. Nhiệm vụ 40 dùng TaskTemp(43): đúng năm câu mới thưởng, cuối lần kiểm tra xóa biến tạm; test sai/thử lại và hai người làm xen kẽ.
 - Phương trượng còn Include/menu liên quan lv120skill/đái nghệ đầu sư. Loại đường đời sau được tiếp cận, không chỉ xóa AddMagic. GetSex trong lời thoại của Tri Khách Tăng không đủ chứng minh điều kiện giới tính của nhập môn/ký danh; theo nhánh thực thi được đối chiếu, không tự thêm chốt từ văn cảnh.
 - Hai NPC Hoa Sơn đều bắt đầu task 122 với cấp>=90, byte ký danh127, repute level>=5, ngoài shaolin; callback còn chốt camp/task 75. Huyền Bi/Huyền Nan ưu tiên nhánh đang shaolin nên cần giữ thứ tự ngoài phái khi đi 90.
 - Các mốc90 đã thấy ở NPC là10/20/30/50/55/60/65/70. Cần đọc thêm producer chiến đấu của mốc60, quy tắc item 392 và nhánh lấy lại. Không coi bảng tóm tắt là toàn bộ tiến trình hoặc tự tạo địch/kill thay script.
@@ -86,7 +88,7 @@ Task nền còn phải truy đủ nguồn producer item 26/27/28/123/219, bốn 
 | [d488](d488-nhiem-vu-chin-muoi-thieu-lam.md) | Chuỗi task 122 và hai nhánh thưởng 90, F12 | mv2x, prg8, yzzr |
 | [vash](vash-hanh-trinh-thieu-lam-va-f12.md) | Hành trình liên tục, hồi quy và thử game | 16v7, lteo, prg8, yzzr, d488 |
 
-Sau task nền, ký danh có thể nhận riêng; các đoạn chính nối deps để giữ luồng và hạn chế xung đột script chung. Mỗi task chức năng cập nhật F12 cho đoạn mình làm. Task cuối kiểm tra toàn hành trình và thử game; không bắt task trước kiểm chứng nhiệm vụ90 chưa triển khai, chỉ bảo toàn nhánh ngoài phạm vi bằng diff/smoke-load.
+Sau task nền, ký danh có thể nhận riêng; các đoạn chính nối deps để giữ luồng và hạn chế xung đột script chung. Mỗi task chức năng cập nhật F12 cho đoạn mình làm. Task cuối kiểm tra toàn hành trình và thử game; không bắt task trước kiểm chứng nhiệm vụ 90 chưa triển khai, chỉ bảo toàn nhánh ngoài phạm vi bằng diff/smoke-load.
 
 ## Quy tắc chung
 
@@ -111,4 +113,4 @@ Sau task nền, ký danh có thể nhận riêng; các đoạn chính nối deps
 
 ## Ngoài phạm vi
 
-Skill120/150; chuyển phái/đái nghệ đầu sư; script 桃花岛,南岳镇,global/pgaming và hệ hậu SHXT; công thức kỹ năng Thiếu Lâm. PR lập kế hoạch chỉ thay file tasks, không sửa gameplay hoặc đánh dấu epic done.
+Skill 120/150; chuyển phái/đái nghệ đầu sư; script 桃花岛,南岳镇,global/pgaming và hệ hậu SHXT; công thức kỹ năng Thiếu Lâm. PR lập kế hoạch chỉ thay file tasks, không sửa gameplay hoặc đánh dấu epic done.
