@@ -26,7 +26,7 @@ Tham chiếu epic `09wz`. Chạy Lua gốc qua VM; không viết logic nhiệm v
 
 ## Hoàn thành khi
 
-- [ ] Nhân vật hệ Hỏa nhập môn ở cấp 10/60/90 chỉ có 119/122, giữ kỹ năng cũ và không cấp 714/1073/1074.
+- [ ] Nhân vật hệ Hỏa nhập môn ở cấp 10/60/90 chỉ được cấp thêm kỹ năng nhập môn 119/122 còn thiếu; kỹ năng đã có giữ nguyên cấp/EXP, không cấp 714/1073/1074. Test riêng nhân vật chưa có kỹ năng và nhân vật đã có kỹ năng hợp lệ trước khi nhập môn.
 - [ ] Chạy Lua từ nhận tới trả cả nhiệm vụ 10/20, đúng item, task và kỹ năng, không sửa task bằng tay trong luồng test.
 - [ ] F12 đúng mục tiêu từng bước, gồm lấy lại item nếu gốc cho phép; gọi lại không nhân đôi thưởng.
 - [ ] Test Lua/guide và `cargo test -p gameserver` đạt; ghi rõ phần đã thử trong game.
