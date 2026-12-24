@@ -1,6 +1,8 @@
 use super::*;
 use std::path::Path;
 
+mod emei;
+
 #[test]
 fn admin_card_redeems_rewards_through_game_commands() {
     use crate::item::{BAG_CAPACITY, BAG_TABS};
@@ -1743,165 +1745,174 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
-#[test]
-fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
-    let path = std::env::temp_dir().join(format!("jx-vuwa-admin-{}", std::process::id()));
-    std::fs::create_dir_all(path.join("settings")).unwrap();
-    let other_schools = [
-        ("shaolin", Some(709)), ("tianwang", Some(708)), ("tangmen", Some(710)), ("wudu", Some(711)),
-        ("cuiyan", Some(713)), ("gaibang", Some(714)), ("tianren", None), ("wudang", Some(716)), ("kunlun", Some(717)),
-    ];
-    let mut table = String::from("SkillId\tMaxLevel\n");
-    for faction in other_schools.iter().map(|&(faction, _)| faction).chain(["emei"]) {
-        for id in crate::player::sect_skill_list(faction) {
-            table.push_str(&format!("{id}\t20\n"));
-        }
-    }
-    for id in [712, 1061, 1062, 1114, 715] {
-        table.push_str(&format!("{id}\t20\n"));
-    }
-    std::fs::write(path.join("settings/skills.txt"), table).unwrap();
-    let mut world = world_with_role_from_root("vuwa", DataRoot::open(&path).unwrap());
-    world.admin_card_accounts.insert("vuwa".into());
-    let card_uid = {
-        let mut accounts = world.accounts.lock().unwrap();
-        let role = accounts.get_mut("vuwa").unwrap().role.as_mut().unwrap();
-        assert!(crate::admin_card::issue(role, &world, "vuwa"));
-        role.stats.bag.iter().find(|item| crate::admin_card::is_card(item)).unwrap().uid
-    };
-    let set_faction = |faction: &str| {
-        let mut accounts = world.accounts.lock().unwrap();
-        let role = accounts.get_mut("vuwa").unwrap().role.as_mut().unwrap();
-        role.stats.faction = faction.into();
-        role.stats.skills.clear();
-    };
-    let run = |line: &str| command(line, &mut Some("vuwa".into()), 1, &world);
-    let use_card = format!("useitem {card_uid}");
-    for faction in ["峨嵋派", "emei", "ngami"] {
-        set_faction(faction);
-        assert!(!run(&use_card).contains("120"));
-        let menu = run("choose 0");
-        assert!(menu.contains("Kỹ năng 90 — cấp 1"));
-        assert!(menu.contains("Kỹ năng 90 — cấp tối đa"));
-        assert!(!menu.contains("120"));
-        assert!(run("choose 0").contains("skill 328 1"));
-        run(&use_card);
-        run("choose 0");
-        assert!(run("choose 1").contains("skill 332 20"));
-        run(&use_card);
-        assert!(run("choose 8").contains("Đã mở khóa"));
-        let accounts = world.accounts.lock().unwrap();
-        let stats = &accounts["vuwa"].role.as_ref().unwrap().stats;
-        for id in [712, 1061, 1062, 1114] {
-            assert_eq!(stats.have_magic(id), -1, "{faction}: {id}");
-        }
-        for &id in crate::player::sect_skill_list(faction).iter().filter(|&&id| id != 210) {
-            assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
-        }
-        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1);
-    }
-    for (faction, skill_120) in other_schools {
-        set_faction(faction);
-        let main_menu = run(&use_card);
-        let skill_menu = run("choose 0");
-        if let Some(skill_120) = skill_120 {
-            assert!(main_menu.contains("Kỹ năng 90 và 120"));
-            assert!(skill_menu.contains("Kỹ năng 120 — cấp tối đa"));
-            assert!(run("choose 3").contains(&format!("skill {skill_120} 20")), "{faction}");
-        } else {
-            // u33b on main already blocks 120 for Tian Ren; preserve that behavior.
-            assert!(!main_menu.contains("120"));
-            assert!(!skill_menu.contains("120"));
-        }
-        run(&use_card);
-        run("choose 8");
-        let accounts = world.accounts.lock().unwrap();
-        let stats = &accounts["vuwa"].role.as_ref().unwrap().stats;
-        for &id in crate::player::sect_skill_list(faction).iter().filter(|&&id| id != 210) {
-            assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
-        }
-        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1);
-        if faction == "tianren" { assert_eq!(stats.have_magic(715), -1); }
-    }
-    // A dialog built before the faction changes cannot bypass the missing 120 entry.
-    for choice in [2, 3] {
-        set_faction("tangmen");
-        run(&use_card);
-        run("choose 0");
-        set_faction("emei");
-        assert!(run(&format!("choose {choice}")).contains("chỉ mở kỹ năng đến cấp 90"));
-    }
-    // Previously saved later-era skills keep their exact levels and still round-trip.
-    set_faction("emei");
-    {
-        let mut accounts = world.accounts.lock().unwrap();
-        let role = accounts.get_mut("vuwa").unwrap().role.as_mut().unwrap();
-        for id in [712, 1061, 1062, 1114] { role.stats.learn_magic(id, 3); }
-    }
-    run(&use_card);
-    run("choose 8");
-    run(&use_card);
-    run("choose 0");
-    run("choose 1");
-    {
-        let accounts = world.accounts.lock().unwrap();
-        let role = accounts["vuwa"].role.as_ref().unwrap();
-        let saved = role.to_role_data("vuwa");
-        let restored = Role::from_role_data(
-            &saved, &world.player_tables, &world.item_catalog, &HashMap::new(), (53, 1, 1),
-        );
-        for id in [712, 1061, 1062, 1114] {
-            assert_eq!(role.stats.have_magic(id), 3);
-            assert_eq!(restored.stats.have_magic(id), 3);
-        }
-    }
-    drop(world);
-    std::fs::remove_dir_all(path).unwrap();
+/// Runs `ticks` ticks from `now = 1` and returns, for each tick, the live missiles as
+/// `(skill id, x, y)` and the ids of the targets that lost life in that tick.
+#[allow(clippy::type_complexity)]
+fn fly_for(world: &World, ticks: u64) -> Vec<(Vec<(u16, i32, i32)>, Vec<u32>)> {
+    (1..=ticks)
+        .map(|now| {
+            let before: Vec<i32> = world.npcs.lock().unwrap().iter().map(|n| n.hp).collect();
+            tick_missiles(world, now);
+            let npcs = world.npcs.lock().unwrap();
+            let hits =
+                npcs.iter().zip(before).filter(|(n, hp)| n.hp < *hp).map(|(n, _)| n.id).collect();
+            let missiles = world.missiles.lock().unwrap();
+            let live = missiles
+                .iter()
+                .map(|m| (m.skill_id, m.x.round() as i32, m.y.round() as i32))
+                .collect();
+            (live, hits)
+        })
+        .collect()
+}
+
+/// Number of missiles of `skill_id` that appeared during the log.
+fn spawned(log: &[(Vec<(u16, i32, i32)>, Vec<u32>)], skill_id: u16) -> usize {
+    let counts: Vec<usize> =
+        log.iter().map(|(live, _)| live.iter().filter(|m| m.0 == skill_id).count()).collect();
+    let first = counts.first().copied().unwrap_or(0);
+    first + counts.windows(2).map(|w| w[1].saturating_sub(w[0])).sum::<usize>()
 }
 
 #[test]
-fn vip_skillbook_preserves_saved_emei_skills_vuwa() {
-    let path = std::env::temp_dir().join(format!("jx-vuwa-vip-{}", std::process::id()));
-    std::fs::create_dir_all(&path).unwrap();
-    let tables = PlayerTables::load(&DataRoot::open(&path).unwrap());
-    let mut stats = CharacterStats::new_wood(&tables);
-    let saved = [
-        PlayerSkill { id: 712, level: 3, exp: 17 },
-        PlayerSkill { id: 1061, level: 5, exp: 29 },
-        PlayerSkill { id: 1062, level: 0, exp: 0 },
-        PlayerSkill { id: 1114, level: 7, exp: 43 },
-    ];
-    let snapshot = |stats: &CharacterStats| {
-        stats.skills.iter().map(|skill| (skill.id, skill.level, skill.exp)).collect::<Vec<_>>()
-    };
-    for faction in ["峨嵋派", "emei", "ngami"] {
-        stats.skills = saved.to_vec();
-        stats.skills.push(PlayerSkill { id: 53, level: 1, exp: 19 });
-        assert!(!has_vip_skillbook(&stats, faction));
-        rebuild_vip_skillbook(&mut stats, faction);
-        for skill in &saved {
-            let kept = stats.skills.iter().find(|entry| entry.id == skill.id).expect("saved skill lost");
-            assert_eq!((kept.level, kept.exp), (skill.level, skill.exp));
+fn shadow_339_casts_340_once_for_each_cell_from_level_11_u953() {
+    for (lv, want) in [(10, 0), (11, 3)] {
+        let Some(world) = world_for_missiles() else { return };
+        for (id, dx) in [(1, 100), (2, 200), (3, 300)] {
+            add_target(&world, id, FLY_ORIGIN.0 + dx, FLY_ORIGIN.1);
         }
-        assert_eq!(stats.skills.iter().find(|skill| skill.id == 53).unwrap().exp, 19);
-        assert!(has_vip_skillbook(&stats, faction), "saved skills must not trigger another reset");
-        let once = snapshot(&stats);
-        rebuild_vip_skillbook(&mut stats, faction);
-        assert_eq!(snapshot(&stats), once);
-        stats.learn_magic(9999, 7);
-        assert!(!has_vip_skillbook(&stats, faction), "unrecognized skills still need repair");
-        rebuild_vip_skillbook(&mut stats, faction);
-        assert_eq!(stats.have_magic(9999), -1);
-        assert_eq!(snapshot(&stats), once);
+        cast_at(&world, 339, lv, (FLY_ORIGIN.0 + 300, FLY_ORIGIN.1));
+        let log = fly_for(&world, 23);
+        for id in 1..=3 {
+            assert!(log.iter().any(|(_, hits)| hits.contains(&id)), "level {lv} pierces to {id}");
+        }
+        assert_eq!(spawned(&log, 340), want, "level {lv}");
     }
-    stats.skills.clear();
-    rebuild_vip_skillbook(&mut stats, "emei");
-    for skill in &saved { assert_eq!(stats.have_magic(skill.id), -1); }
-    for faction in ["shaolin", "tianwang", "tangmen", "wudu", "cuiyan", "gaibang", "tianren", "wudang", "kunlun"] {
-        stats.skills = saved.to_vec();
-        rebuild_vip_skillbook(&mut stats, faction);
-        for skill in &saved { assert_eq!(stats.have_magic(skill.id), -1, "{faction}"); }
-        assert!(has_vip_skillbook(&stats, faction), "{faction}");
+}
+
+#[test]
+fn two_targets_in_two_cells_give_two_collide_events_in_one_tick_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    // 339 moves about 30 px per tick, so these two are met in the same tick.
+    add_target(&world, 1, 606, FLY_ORIGIN.1);
+    add_target(&world, 2, 610, FLY_ORIGIN.1);
+    cast_at(&world, 339, 11, (FLY_ORIGIN.0 + 300, FLY_ORIGIN.1));
+    let log = fly_for(&world, 8);
+    let both = log.iter().find(|(_, hits)| hits.len() == 2);
+    assert!(both.is_some(), "both are hit in one tick: {log:?}");
+    assert_eq!(spawned(&log, 340), 2);
+}
+
+#[test]
+fn burst_340_hits_a_still_target_twice_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
+    cast_at(&world, 340, 10, FLY_ORIGIN);
+    let log = fly_for(&world, 40);
+    let ticks: Vec<usize> =
+        log.iter().enumerate().filter(|(_, (_, h))| h.contains(&1)).map(|(i, _)| i).collect();
+    assert_eq!(ticks.len(), 2, "{ticks:?}");
+    assert_eq!(ticks[1] - ticks[0], 9, "DmgInterval 8 gives damage again after 9 ticks");
+}
+
+#[test]
+fn a_late_target_is_hit_on_the_tick_it_arrives_u953() {
+    // The damage timer starts at a hit, not at a tick without targets.
+    let Some(world) = world_for_missiles() else { return };
+    cast_at(&world, 303, 1, FLY_ORIGIN);
+    fly_for(&world, 5);
+    add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
+    let before = world.npcs.lock().unwrap()[0].hp;
+    tick_missiles(&world, 6);
+    assert!(world.npcs.lock().unwrap()[0].hp < before);
+}
+
+#[test]
+fn storm_302_lives_by_level_and_casts_301_at_once_u953() {
+    for (lv, life) in [(1, 18), (20, 36)] {
+        let Some(world) = world_for_missiles() else { return };
+        cast_at(&world, 302, lv, FLY_ORIGIN);
+        let wait = 5;
+        let log = fly_for(&world, 60);
+        let alive = log.iter().filter(|(live, _)| live.iter().any(|m| m.0 == 302)).count();
+        // The missile is gone after the last of its flying ticks.
+        assert_eq!(alive, wait + life - 1 - 1, "level {lv}");
     }
-    std::fs::remove_dir_all(path).unwrap();
+    for (lv, first, total) in [(10, 0, 0), (11, 8, 8), (20, 8, 16)] {
+        let Some(world) = world_for_missiles() else { return };
+        cast_at(&world, 302, lv, FLY_ORIGIN);
+        // `WaitTime` is 5: the first flying tick is tick 5.
+        let log = fly_for(&world, 5);
+        assert_eq!(spawned(&log, 301), first, "level {lv}, first tick");
+        let mut count = first;
+        let mut last = first;
+        for now in 6..=60 {
+            tick_missiles(&world, now);
+            let n = world.missiles.lock().unwrap().iter().filter(|m| m.skill_id == 301).count();
+            count += n.saturating_sub(last);
+            last = n;
+        }
+        assert_eq!(count, total, "level {lv}, whole life");
+    }
+}
+
+#[test]
+fn trap_blast_352_is_a_four_by_four_grid_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    cast_at(&world, 352, 1, FLY_ORIGIN);
+    let mut at: Vec<(i32, i32)> = world
+        .missiles
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| (m.x.round() as i32 - FLY_ORIGIN.0, m.y.round() as i32 - FLY_ORIGIN.1))
+        .collect();
+    at.sort_unstable();
+    let want: Vec<(i32, i32)> = [-64, -32, 0, 32]
+        .into_iter()
+        .flat_map(|x| [-64, -32, 0, 32].into_iter().map(move |y| (x, y)))
+        .collect();
+    assert_eq!(at, want);
+}
+
+#[test]
+fn missiles_end_without_event_when_the_caster_changes_state_u953() {
+    type Change = fn(&mut Role);
+    let changes: [(&str, Change); 3] = [
+        ("map", |r| r.world = 54),
+        ("camp", |r| r.stats.cur_camp += 1),
+        ("pk", |r| r.stats.pk_mode += 1),
+    ];
+    for (name, change) in changes {
+        let Some(world) = world_for_missiles() else { return };
+        cast_at(&world, 303, 1, FLY_ORIGIN);
+        fly_for(&world, 3);
+        assert_eq!(world.missiles.lock().unwrap().len(), 1, "{name}");
+        add_target(&world, 1, FLY_ORIGIN.0, FLY_ORIGIN.1);
+        change(world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap());
+        tick_missiles(&world, 4);
+        assert!(world.missiles.lock().unwrap().is_empty(), "{name}: no trap and no 304");
+        assert_eq!(world.npcs.lock().unwrap()[0].hp, 1_000_000, "{name}");
+    }
+}
+
+#[test]
+fn other_schools_keep_their_damage_rhythm_u953() {
+    let Some(world) = world_for_missiles() else { return };
+    add_target(&world, 1, FLY_ORIGIN.0 + 20, FLY_ORIGIN.1);
+    // The same data as 340, under an id that is not on the list.
+    let sdef = {
+        let root = world.root.lock().unwrap();
+        world.player_tables.skill_def(340).unwrap().resolved_at_level(&root, 10)
+    };
+    let eval = crate::player::EvaluatedSkillDamage { phys_dmg: 100, ..Default::default() };
+    let (x, y) = FLY_ORIGIN;
+    spawn_skill_missiles(
+        &world, "acc", 53, 1999, x, y, x, y, x, y, None, 10, &sdef, 100, 7, false, 100, 0, None,
+        &eval, [0; 3], 0, 0,
+    );
+    let log = fly_for(&world, 40);
+    let ticks: Vec<usize> =
+        log.iter().enumerate().filter(|(_, (_, h))| h.contains(&1)).map(|(i, _)| i).collect();
+    assert_eq!(ticks[1] - ticks[0], 8, "{ticks:?}");
 }

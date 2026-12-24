@@ -53,6 +53,7 @@ python3 scripts/sync_emei_shxt.py data/server --check
   BOM/CRLF, bảng định nghĩa kỹ năng và role đã lưu. Nếu gặp dạng chưa nhận diện thì từ chối trước khi ghi.
 - Test Thẻ Admin dùng bảng giả lập có đủ bốn kỹ năng đời sau, kiểm tra cả ba tên Nga My,
   cấp 9x, mở khóa, callback cũ, toàn bộ chín phái còn lại và round-trip role đã có các kỹ năng này.
+- Test Nga My được tách vào `bins/gameserver/src/listen/tests/emei.rs` và `bins/gameserver/src/lua_vm/tests/emei.rs`.
 - Test Lua VM chạy script SHXT gốc và runtime đã đồng bộ, kiểm tra không cấp mới/nâng cấp bốn kỹ năng đời sau,
   vẫn có `328`, `380`, `332`. Test tự bỏ qua khi không có dữ liệu.
 - Nhánh dựng kỹ năng cho tài khoản thử nghiệm/VIP giữ nguyên cấp và EXP của bốn kỹ năng Nga My đã có, kể cả cấp 0. Các kỹ năng này không làm vòng dựng kỹ năng lặp lại; kỹ năng chưa nhận diện vẫn được xử lý như trước và nhân vật mới không được cấp kỹ năng đời sau. Có test cho ba tên Nga My và chín phái khác.
@@ -62,7 +63,7 @@ python3 scripts/sync_emei_shxt.py data/server --check
 
 Kết quả kiểm chứng:
 
-- `cargo test -p gameserver`: 227 test đạt, 0 lỗi, không bỏ qua test; gồm năm test `vuwa`.
+- `cargo test -p gameserver`: 235 test đạt, 0 lỗi, không bỏ qua test; gồm năm test `vuwa`.
 - `python3 -m unittest discover -s scripts -p 'test_sync_emei_shxt.py'`: mười test đạt.
 - `python3 -m unittest discover -s scripts -p 'test_sync_*shxt.py'`: 17 test đạt, gồm cả bảy test đồng bộ Thiên Nhẫn từ `u33b`.
 - `python3 scripts/sync_emei_shxt.py data/server --check`: 0 file cần sửa sau khi áp dụng.
