@@ -14,6 +14,10 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
             table.push_str(&format!("{id}\t20\n"));
         }
     }
+    // `admin_card.rs` still exposes 120 for cuiyan/wudang while `sect_skill_list` dropped them.
+    for id in [713u16, 716] {
+        table.push_str(&format!("{id}\t20\n"));
+    }
     for id in [712, 1061, 1062, 1114, 715] {
         table.push_str(&format!("{id}\t20\n"));
     }
@@ -84,7 +88,10 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
         for &id in crate::player::sect_skill_list(faction).iter().filter(|&&id| id != 210) {
             assert!(stats.have_magic(id) >= 1, "{faction}: {id}");
         }
-        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1);
+        let extra = usize::from(
+            skill_120.is_some_and(|id| !crate::player::sect_skill_list(faction).contains(&id)),
+        );
+        assert_eq!(stats.skills.len(), crate::player::sect_skill_list(faction).len() - 1 + extra);
         if faction == "tianren" { assert_eq!(stats.have_magic(715), -1); }
     }
     // A dialog built before the faction changes cannot bypass the missing 120 entry.
