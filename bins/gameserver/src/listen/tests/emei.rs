@@ -17,6 +17,11 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
     for id in [712, 1061, 1062, 1114, 715] {
         table.push_str(&format!("{id}\t20\n"));
     }
+    // Other schools can expose a 120 button even when their SHXT skill list
+    // no longer contains that ID. Keep the synthetic catalog complete.
+    for id in other_schools.iter().filter_map(|&(_, id)| id) {
+        table.push_str(&format!("{id}\t20\n"));
+    }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
     let mut world = world_with_role_from_root("vuwa", DataRoot::open(&path).unwrap());
     world.admin_card_accounts.insert("vuwa".into());
