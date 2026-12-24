@@ -40,7 +40,7 @@ def inventory(client: Path, server: Path, output: Path, manifest: dict) -> dict:
                                 "sha256": hashlib.sha256(raw).hexdigest(),
                                 "checked": "encoding và Include tĩnh; chưa chạy Lua"})
         for ref in common.static_includes(text):
-            normalized = "/".join(p for p in ref.replace("\\", "/").split("/") if p)
+            normalized = common.include_path(ref)
             # Also validate references inside the manifest, including traversal.
             target = common.safe(output, "server/" + normalized)
             if any(normalized.casefold().startswith(p.casefold()) for p in manifest["forbidden_include_prefixes"]):

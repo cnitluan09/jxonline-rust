@@ -30,6 +30,9 @@ khi thư viện đã có ở đích. Phần sửa lựa chọn/hook nhiệm vụ
 PR nền không tự xóa luật Lua để khiến kiểm kê đạt, không chép thư viện đời sau.
 Các Include ngoài manifest khác chỉ kiểm tra sự hiện diện ở runtime, không
 được đồng bộ cả thư mục; closure đệ quy và callback vẫn chưa được chứng minh.
+Đường dẫn Include được chuẩn hóa cả thành phần `./` trước khi đối chiếu bộ lọc;
+đường dẫn rỗng, lùi thư mục hoặc escape chưa hỗ trợ bị từ chối. `.wor` phải có
+đúng một `rect` hợp lệ trong section `MAIN`, không lấy `rect` của section khác.
 
 ```sh
 # Hai cây nguồn phải được giải nén, giữ đường dẫn maps/ và script/.

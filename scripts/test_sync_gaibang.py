@@ -79,6 +79,17 @@ class GaibangTests(unittest.TestCase):
         self.assertEqual(self.registry.read_bytes(), before)
         self.assertFalse((self.out / "server/script").exists())
 
+    def test_dot_components_cannot_hide_post_shxt_include(self):
+        rel = self.manifest["scripts"][0]
+        self.put(self.out, "server/script/task/150skilltask/g_task.lua", b"-- later-era library")
+        before = self.registry.read_bytes()
+        for ref in ("./script/task/150skilltask/g_task.lua", "script/task/./150skilltask/g_task.lua"):
+            with self.subTest(ref=ref):
+                self.put(self.server, rel, f'Include("{ref}")'.encode())
+                self.assertEqual(self.run_cli(), 1)
+                self.assertFalse((self.out / "server" / rel).exists())
+                self.assertEqual(self.registry.read_bytes(), before)
+
     def test_check_and_unsafe_report_never_write_runtime(self):
         before = self.registry.read_bytes()
         self.assertEqual(self.run_cli("--check"), 0)
