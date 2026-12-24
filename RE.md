@@ -75,8 +75,8 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | `KNpcAttribModify::AddFireMagicV(...)` | `0x080ad790` | 55 | ✅ Có | Hỏa sát nội công (`player.rs`, `aura.rs`) |
 | `KNpcAttribModify::AddColdMagicV(...)` | `0x080ad7d0` | 55 | ✅ Có | Băng sát nội công (`player.rs`) |
 | `KNpcAttribModify::PoisonEnhanceP(...)` | `0x080adb30` | 47 | ✅ Có | Rút ngắn chu kỳ nhảy độc (`player.rs`) |
-| `KNpcAttribModify::CastSpeedV(...)` | `0x080ae680` | 47 | ✅ Có | Tốc độ xuất chiêu nội công (`player.rs`, `aura.rs`) |
-| `KNpcAttribModify::AttackSpeedV(...)` | `0x080ae6b0` | 47 | ✅ Có | Tốc độ đánh ngoại công (`player.rs`, `aura.rs`) |
+| `KNpcAttribModify::CastSpeedV(...)` | `0x080ae680` | 47 | ✅ Có | Cộng `nValue[0]` vào `m_CurrentCastSpeed_Yin`. Rust đọc qua `refresh_passives` và cộng một lần qua `state_bonuses`. |
+| `KNpcAttribModify::AttackSpeedV(...)` | `0x080ae6b0` | 47 | ✅ Có | Cộng `nValue[0]` vào `m_CurrentAttackSpeed_Yin`. Hai hàm tốc độ đều không kiểm tra vũ khí. |
 | `KNpcAttribModify::AddPoisonDamageV(...)` | `0x080ae820` | 134 | ✅ Có | Kênh độc ngoại công (`player.rs`) |
 | `KNpcAttribModify::AddLightingDamageV(...)` | `0x080ae8b0` | 55 | ✅ Có | Lôi sát ngoại công (`player.rs`) |
 | `KNpcAttribModify::AddFireDamageV(...)` | `0x080ae8f0` | 55 | ✅ Có | Hỏa sát ngoại công (`player.rs`, `aura.rs`) |
@@ -100,6 +100,20 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | `KMissle::Activate()` | `0x0808de30` | 643 | ✅ Có | `tick_missiles` (đã merge qua PR #79) |
 
 ### 1.6 `KSkill` & `ISkill` (15 hàm) — Sinh đạn, kiểm tra & sự kiện kỹ năng con
+
+**Điều kiện vũ khí của bị động Thiên Nhẫn (`gwc4`)**
+
+- `KSkill::Cast` (`0x08105b70`) gọi `KSkill::CastPassivitySkill` (`0x08100ab0`) mà **không kiểm tra `EqtLimit`**, áp toàn bộ `m_StateAttribs`.
+- `KNpcAttribModify::AttackRatingP` (`0x080ae710`) và `DeadlyStrikeP` (`0x080ae5c0`) cộng thẳng cho mọi vũ khí / tay không.
+- Chỉ `KNpcAttribModify::AddPhysicsDamageP` (`0x080b18a0`) kiểm tra `abs(pMagic->nValue[2])` (tham số 3): `0..=5, 10` = từng loại cận chiến (mâu = `3`), `6` = mọi vũ khí, `7` = tầm xa, `8` = mọi cận chiến, `9` = tay không / loại `10`.
+- Trong Rust, `skills_with_equip_bonus` giữ nguyên bị động đã học; `evaluate_skill_damage_with_passives_and_weapon` chỉ lọc dòng `addphysicsdamage_p` theo `weapon_matches_add_physics_damage_p`.
+
+**Sự kiện bắt đầu của Nga My (`ofs4`, client)**
+
+- `KSkill::LoadSkillLevelData` (`0x08102b70`) duyệt 20 cặp `LvlSetting` và `LvlData`, gọi `GetSkillLevelData` theo cấp.
+- Trong `KSkill::AddMagicAttribute` (`0x081023e0`), thuộc tính `0x10b` lấy cờ bật từ `nValue[0] > 0` và ID kỹ năng con từ `nValue[2]`. Thuộc tính `0x0c` đặt cấp sự kiện từ `nValue[0]`.
+- `KSkill::OnStartEvent` (`0x08107780`) thay cấp `-1` bằng cấp cha, chỉ nhận cấp 1–63 và gọi `Cast` với cùng người đánh và tham số mục tiêu.
+- Client đọc `skill_startevent`, `skill_eventskilllevel` và `skill_misslenum_v` qua VM khi nạp danh mục. Phần sát thương trên server thuộc `8jtw`.
 
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
@@ -374,6 +388,7 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `Include` | `LuaIncludeFile` | `0x8130520` | ✅ Có | `cb_include` |
 | `Say` | `LuaSelectUI` | `0x8130c60` | ✅ Có | `cb_say` |
 | `Describe` | `LuaDescribeUI` | `0x8131260` | ✅ Có | `cb_describe` |
+| `ShowLadder` | `LuaShowLadder` | `0x81236e0` | ✅ Có | `cb_show_ladder` — `ShowLadder(nCount, id_1, ..., id_n)`, kẹp `min(nCount, argc-1)` (tối đa 51), gửi gói `0x97`, luôn `return 0` |
 | `Talk` | `LuaTalkUI` | `0x8128050` | ✅ Có | `cb_talk` |
 | `Msg2Player` | `LuaMsgToPlayer` | `0x8128780` | ✅ Có | `cb_msg2player` |
 | `GetFaction` | `LuaGetPlayerFaction` | `0x812a8f0` | ✅ Có | `cb_get_faction` |
@@ -717,7 +732,9 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 | `KRegionSearcher::GetNextNpcRound()` | `0x0810a4c0` | Kiểm tra hình tròn `dx*dx + dy*dy <= nRange * nRange` (mỗi ô = 32 scene px). | `player.rs` (`aoe_radius`), `listen/combat_tick.rs` (`spawn_skill_missiles`) |
 | `KMissle::CheckCollision()` | `0x0808ca60` | Bỏ qua khi `m_nCurrentMapZ` ngoài `[1, 20]` hoặc `pNpc->m_Height > 20`; `m_nCollideRange < 2` dùng `FindNpc` / `CheckNearestCollision`; khi `m_nDamageRange == 1` đặt tâm nổ tại ô NPC bị chạm. | `listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::CheckNearestCollision()` | `0x0808bc00` | Quét bán kính 2 ô, kiểm tra khoảng cách offset trong từng ô (`cellWidth * 1024`). | (ghi nhận đối chiếu) |
-| `KMissle::ProcessCollision(...)` | `0x0808ca10`, `0x0808c950` | Khi `m_ulDamageInterval != 0`: bỏ qua cả tick nếu `m_nLoopRate <= m_ulNextCalDamageTime`, sau đó cập nhật `m_ulNextCalDamageTime = m_nLoopRate + m_ulDamageInterval`. Dừng sớm khi `MS_DoVanish`. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::ProcessCollision(...)` | `0x0808ca10`, `0x0808c950` | Khi `m_ulDamageInterval != 0`: bỏ qua cả tick nếu `m_nLoopRate <= m_ulNextCalDamageTime`, sau đó cập nhật `m_ulNextCalDamageTime = m_nLoopRate + m_ulDamageInterval`. Dừng sớm khi `MS_DoVanish`. Phạm vi nhỏ hơn 1 không gây sát thương nổ. Vùng nổ dùng `GetNextNpcRound`. Nếu `DmgRange = 1` và đạn vừa chạm NPC, xét riêng ô của NPC. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KRegionSearcher::GetNextNpc` | `0x08109fe0` | Vùng vuông theo ô: `abs(dx) < R` và `abs(dy) < R`. Với R từ 2 đến 4, cạnh lần lượt là 3, 5 và 7 ô. | `combat.rs` (`in_skill_cells`) |
+| `KRegionSearcher::GetNextNpcRound` | `0x0810a4c0` | Vùng tròn theo ô: `dx² + dy² <= R²`. Ô đúng trên biên được tính. | `combat.rs` (`in_missile_damage_cells`) |
 | `KMissle::DoCollision()` | `0x0808c670` | Gọi `KSkill::Collidsion` khi `m_byCollideEvent != 0`; nếu `m_byCollideVanish != 0` gọi `DoVanish(1)`, ngược lại về `MS_DoFly`. | `listen/combat_tick.rs` (`tick_missiles`) |
 
 ---
@@ -926,3 +943,23 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 - Tên thẻ là cột đầu của `buysell.txt` trong VLOFFLINE. Bảng của SHXT 2006 không có tên.
 - Server bán tối đa 20 món cho mỗi lệnh `buy`, trang bị chỉ 1 món. Hộp mua chia số lượng thành nhiều lệnh.
 - Chưa đọc cách `0x10093f10` giữ tỉ lệ khi thu nhỏ. Rust giữ đúng tỉ lệ của hình.
+
+## Phần 17 - Bảng gợi ý kỹ năng (`Game.exe` và `CoreClient.dll` của VLOFFLINE, `536x`)
+
+| Hàm / Dữ liệu | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| Hiện bảng gợi ý | `Game.exe` `0x40f910`, `0x402230`, vẽ ở `0x401be0` | Một khung chung cho vật phẩm và kỹ năng | `item_hover.rs` (`sync_item_hover`) |
+| Lấy hình | `CoreClient.dll` `0x10076fe3` | Chỉ nhận loại 4-12. Kỹ năng là loại `0x10003`, nên bảng gợi ý kỹ năng không có hình | `item_hover.rs` (`Tip::of_skill`) |
+| `KSkill::GetDesc` | `CoreClient.dll` `0x1000b1d0`, gọi từ `0x10076fa9` | Thứ tự dòng, dòng trống và màu. Mô tả xuống dòng sau mỗi 32 ký tự | `skill_tooltip.rs` (`SkillTipSource::lines`) |
+| Chỉ số theo cấp | `CoreClient.dll` `0x1000c0b0` | Né tránh, tương khắc, tiêu hao, phạm vi, thuộc tính, kỹ năng con, kỹ năng được hỗ trợ | `skill_tooltip.rs` (`stats`) |
+| `ParseAttribute` | `CoreClient.dll` `0x1000dcc2`-`0x1000e232` | Mỗi thuộc tính sát thương có một ô cố định, ô quyết định thứ tự dòng. Thuộc tính có thời gian giữ thứ tự của `Skills.txt` | `skill_tooltip.rs` (`damage_slot_index`) |
+| Tổng hỗ trợ | `CoreClient.dll` `0x10005fc0` | Cộng giá trị 3 của `addskilldamage*` ở mọi kỹ năng đã học trỏ tới kỹ năng này | `skill_tooltip.rs` (`support`) |
+| `KMagicDesc::GetDesc` | `CoreClient.dll` `0x10094b00` | Thẻ 4 ký tự: `#`, chữ, số thứ tự giá trị, dấu. `+` ghi dấu, `~` ghi số âm | `skill_tooltip.rs` (`magic_text`) |
+
+- `GetSkill` nhận cấp 1-63. "Đẳng cấp kế tiếp" vì thế vẫn hiện ở cấp cao nhất có thể cộng điểm, và chỉ mất ở cấp 63.
+- Đòn đánh cơ bản (`Attrib` là 1) không có dòng lưu phái và dòng cấp.
+- Kỹ năng con chỉ hiện khi `ShowEvent` khác 0, nhiều nhất bằng số đó, đánh số từ 2. Nếu không có sự kiện từ Lua thì dùng `StartSkillId`.
+- Bản gốc đọc `LvlSetting1` đến `LvlSetting20`. Client Rust trước đây chỉ đọc 10 cột.
+- Bản gốc không có dòng "Thời gian giãn cách", "Số chiêu thức" và "Thời gian duy trì".
+- Bỏ phần chỉ có ở kỹ năng cấp 120: `skill_desc` và `skill_appendskill`.
+- Server gửi cấp cộng thêm từ trang bị bằng dòng `skill_bonus`, theo cùng cách tính với `effective_skill_level`.

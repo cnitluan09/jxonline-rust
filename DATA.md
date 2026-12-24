@@ -21,6 +21,7 @@ Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` v
 |---|---|---|---|
 | `settings/MapList.ini`, `NativePlaceList.ini` | Danh sách map, thôn tân thủ | `SHXT 2006` | |
 | `settings/Skills.txt`, `Missles.txt`, `NpcS.txt` | Bảng kỹ năng, đường đạn, quái/NPC (SHXT ≤ 9x) | `SHXT 2006` | `Skills.txt` 715 dòng, `Missles.txt` 272 dòng |
+| `settings/GameSetting.ini` (`536x`) | Chữ lưu phái `[SkillAttrib]` và vũ khí `[WeaponLimit]` của bảng gợi ý kỹ năng | `SHXT 2006` | Lấy từ `update01.pak`, đổi TCVN3 sang UTF-8. Chú thích gốc là GBK |
 | `settings/SoundList.txt`, `music/MusicSet.txt` | Bảng mapping âm thanh & nhạc nền | `SHXT 2006` | |
 | `settings/buysell.txt`, `goods.txt` | Bảng cửa hàng NPC & Kỳ Trân Các | `SHXT 2006` | |
 | `settings/item/*.txt` | Trang bị (`meleeweapon`, `rangeweapon`, `armor`, `helm`, `boot`, `belt`, `cuff`, `ring`, `amulet`, `pendant`, `horse`), `potion`, `questkey`, `TownPortal`, `magicscript`, `goldequip`, `*Res.txt` | `SHXT 2006`; riêng dòng Phiên Vũ trong `horse.txt` lấy từ Server 6.0 | Client SHXT thiếu dòng `detail=10, particular=7, level=10`; đồng bộ vào repo dữ liệu `huynq55-v3/jxonline-data` |
@@ -84,6 +85,12 @@ Sau khi đồng bộ dữ liệu, chạy `python3 scripts/sync_tianren_shxt.py d
 Kiểm tra mà không ghi: `python3 scripts/sync_tianren_shxt.py data/server --check`.
 Công cụ giữ nguyên `settings/`, dữ liệu NPC/vật phẩm có cùng mã `715`, và các phái khác.
 Chi tiết đường cấp và kiểm chứng nằm trong task `u33b`.
+
+Sau khi đồng bộ dữ liệu, chạy `python3 scripts/sync_emei_shxt.py data/server`
+để bỏ `712`, `1061`, `1062`, `1114` khỏi `add_em` và bỏ `712` khỏi danh sách
+hỗ trợ cấp 9 của Nga My trong `script/global/skills_table.lua` (task `vuwa`).
+Dùng `--check` để kiểm tra mà không ghi. Công cụ giữ nguyên các phái khác,
+BOM/CRLF, bảng `settings/` và role đã lưu; từ chối dạng dữ liệu chưa được nhận diện.
 
 ---
 

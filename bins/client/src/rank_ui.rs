@@ -40,6 +40,7 @@ enum Drag {
 #[derive(Resource, Default)]
 pub struct RankState {
     pub open: bool,
+    requested_board: Option<usize>,
     selected: usize,
     top: usize,
     drag: Option<Drag>,
@@ -52,8 +53,15 @@ pub struct RankState {
 }
 
 impl RankState {
-    /// Takes a `ladder <id>|<value>|<name>` or `ladder_end <id>` line.
+    /// Handles ranking rows, completion, and requests to open a board.
     pub fn handle_line(&mut self, line: &str) -> bool {
+        if let Some(rest) = line.strip_prefix("ladder_open ") {
+            // Server sends `ladder_open <id1> [<id2> ...]` matching `ShowLadder` (`0x081236e0`).
+            self.requested_board = rest
+                .split_whitespace()
+                .find_map(|tok| tok.parse::<usize>().ok());
+            return true;
+        }
         if let Some(rest) = line.strip_prefix("ladder ") {
             let mut parts = rest.splitn(3, '|').skip(1);
             let value = parts.next().and_then(|v| v.parse().ok());
@@ -296,6 +304,16 @@ pub fn update_rank_ui(
     let left_down = mouse.just_pressed(MouseButton::Left);
     let released = mouse.just_released(MouseButton::Left);
     let win = Vec2::new(metrics.win_w, metrics.win_h);
+    if let Some(id) = state.requested_board.take() {
+        if let Some(index) = layout.boards.iter().position(|board| board.id == id) {
+            state.open = true;
+            state.top = index.min(layout.max_top());
+            state.drag = None;
+            if let Some(query) = state.select(index, &layout.boards, now) {
+                let _ = net.tx.send(query);
+            }
+        }
+    }
     let mut query = None;
 
     // `KWndButton` fires only when the mouse goes down and up on the same control.
@@ -469,6 +487,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn all_boards_have_a_title_and_a_unit() {
         let l = layout();
         assert_eq!(l.boards.len(), 25);
@@ -480,6 +499,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_window_stays_on_the_screen() {
         let l = layout();
         let small = Vec2::new(800.0, 600.0);
@@ -490,6 +510,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn the_art_fits_the_layout() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let files = Files::scan_with_pak(&root, None);
@@ -502,6 +523,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn every_board_can_be_reached() {
         let l = layout();
         assert_eq!((l.lines(l.index), l.max_top()), (19, 6));
@@ -512,6 +534,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn a_result_is_asked_for_once_and_a_missing_one_again_after_a_while() {
         let l = layout();
         let (mut s, now) = (RankState::default(), Instant::now());

@@ -2,6 +2,220 @@ use super::*;
 use std::path::Path;
 
 #[test]
+fn uk2n_passive_speed_applies_once_without_weapon_gate() {
+    use crate::player::{action_total_frames, PlayerSkill};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let run_speed = stats.run_speed;
+    assert!(tables.skill_def(252).unwrap().check_weapon(-1).is_err());
+    for (level, speed) in [(1, 12), (10, 28), (20, 46), (30, 65)] {
+        stats.skills = vec![PlayerSkill { id: 252, level, exp: 0 }, PlayerSkill { id: 86, level, exp: 0 }];
+        assert!(stats.refresh_passives(&tables, || &root));
+        assert!(!stats.refresh_passives(&tables, || &root));
+        assert!(stats.stat_line(&tables).contains(&format!(" as={speed} cs={speed} ")));
+        for (skill, base) in [(1, tables.attack_frame), (912, tables.cast_frame)] {
+            assert_eq!(stats.attack_interval_ms(&tables, skill), action_total_frames(base, speed) as u128 * 1000 / 18);
+        }
+        assert_eq!(stats.run_speed, run_speed, "learning aura 86 does not activate it");
+    }
+    stats.skills.clear();
+    assert!(stats.refresh_passives(&tables, || &root));
+    assert!(stats.stat_line(&tables).contains(" as=0 cs=0 "));
+}
+
+#[test]
+fn uk2n_action_frames_clamp_at_integer_limits() {
+    use crate::player::action_total_frames;
+    assert_eq!(action_total_frames(i32::MAX, i32::MIN), i32::MAX);
+    assert_eq!(action_total_frames(18, i32::MAX), 1);
+    assert_eq!(action_total_frames(18, 28), 14);
+}
+
+mod emei;
+
+fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
+    use crate::player::PlayerSkill;
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gwc4")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    stats.skills = vec![
+        PlayerSkill { id: 131, level: 3, exp: 0 },
+        PlayerSkill { id: 132, level: 4, exp: 0 },
+    ];
+    (root, tables, stats)
+}
+
+#[test]
+fn gwc4_passive_skills_remain_active_across_weapon_swaps() {
+    use crate::player::PlayerSkill;
+    let (_, tables, mut stats) = gwc4_fixture();
+    stats.skills.push(PlayerSkill { id: 252, level: 1, exp: 0 });
+    let ids = |s: &CharacterStats| {
+        s.skills_with_equip_bonus(&tables).into_iter().map(|sk| sk.id).collect::<Vec<_>>()
+    };
+    // Per `KSkill::Cast` -> `CastPassivitySkill` (`0x08100ab0`), passive skills are not dropped by EqtLimit.
+    assert_eq!(ids(&stats), [131, 132, 252]);
+    let mut spear = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    assert_eq!((spear.detail, spear.particular), (0, 3));
+    stats.equipped[2] = Some(spear.clone());
+    assert_eq!(ids(&stats), [131, 132, 252]);
+    spear.detail = 1;
+    stats.equipped[2] = Some(spear);
+    assert_eq!(ids(&stats), [131, 132, 252]);
+    stats.equipped[2] = None;
+    assert_eq!(stats.have_magic(132), 4);
+    assert_eq!(ids(&stats), [131, 132, 252]);
+}
+
+#[test]
+fn gwc4_add_physics_damage_p_filters_by_param3_while_deadly_and_ar_always_apply() {
+    use crate::player::SkillDef;
+    if lua_lib().is_err() {
+        eprintln!("gwc4: Lua 5.4 unavailable, skipping damage test");
+        return;
+    }
+    let (root, mut tables, mut stats) = gwc4_fixture();
+    let spear = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    let mut ranged_spear = spear.clone();
+    ranged_spear.detail = 1;
+    let blade = crate::item::ItemCatalog::make_sect_gold_weapons("少林派", &mut || 2)
+        .into_iter()
+        .next();
+    for (weapon, expected_bonus) in [
+        (None, 6),              // 131 (param3=6) applies; 132 addphysicsdamage_p (param3=3) skipped
+        (Some(spear), 26),      // 131 (+6) + 132 (+20) apply with melee spear (code 3)
+        (Some(ranged_spear), 6),// ranged spear (code 103) skips 132 addphysicsdamage_p
+        (blade, 6),             // blade (code 1) skips 132 addphysicsdamage_p
+        (None, 6),
+    ] {
+        stats.equipped[2] = weapon;
+        let wc = Some(stats.equipped_weapon_code());
+        let learned = stats.skills_with_equip_bonus(&tables);
+        for id in [135, 141, 142, 361] {
+            let def = tables.skill_def(id).unwrap();
+            for level in [1, 10, 20] {
+                let hit = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                    &root, Some(&tables), &learned, Some(def), id, 100, level, 0, wc, 42,
+                );
+                // Active skill adds `level`%. 131 adds 2*3, 132 adds 5*4 only for spear.
+                assert_eq!(hit.phys_dmg, 100 + level + expected_bonus, "skill {id}, level {level}");
+                // Deadly strike (4*4=16) is weapon-independent per `DeadlyStrikeP` (`0x080ae5c0`).
+                assert_eq!(hit.deadly_pct, 16, "skill {id}, level {level}");
+            }
+        }
+    }
+    // Removing the Lua sources must remove both bonuses, even with the spear equipped.
+    for id in [131, 132] {
+        tables.skills.get_mut(&id).unwrap().lvl_set_script.clear();
+    }
+    stats.equipped[2] = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).pop();
+    let learned = stats.skills_with_equip_bonus(&tables);
+    let hit = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+        &root, Some(&tables), &learned, tables.skill_def(135), 135, 100, 10, 0,
+        Some(stats.equipped_weapon_code()), 42,
+    );
+    assert_eq!(hit.phys_dmg, 110);
+    assert_eq!(hit.deadly_pct, 0);
+}
+
+#[test]
+fn cxxc_ladder_validates_board_ids_in_lua() {
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cxxc")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut player = ScriptPlayerView {
+        team: ScriptTeamView::default(),
+        world: 1,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    for (entry, expected) in [
+        ("pair", vec![4, 15]),
+        ("clamped", vec![7, 18]),
+        ("six", vec![2, 3, 7, 9, 18, 20]),
+        ("invalid", vec![]),
+    ] {
+        let result = run_script(&root, &tables, &HashMap::new(), "ladder.lua", entry, &mut player);
+        let outcome = match result {
+            Err(e) if e.contains("cannot load Lua") => return,
+            other => other.unwrap(),
+        };
+        assert_eq!(outcome.ladder_boards, expected, "entry={entry}");
+    }
+}
+
+#[test]
+fn zero_ne4_outer_damage_uses_independent_skill_attributes() {
+    use crate::player::SkillDef;
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/0ne4")).unwrap();
+    let tables = PlayerTables::load(&root);
+    for (id, coefficient, uses_ar, bonuses) in [
+        (135, 2, false, (0, 0, 0)),
+        (141, 3, false, (7, 0, 0)),
+        (142, 4, true, (0, 5, 0)),
+        (361, 5, true, (0, 0, 6)),
+    ] {
+        let def = tables.skill_def(id).unwrap();
+        assert_eq!(def.is_use_ar, uses_ar);
+        assert!(def.check_weapon(3).is_ok());
+        assert!(def.check_weapon(103).is_err());
+        for level in [1, 10, 20] {
+            let hit = SkillDef::evaluate_skill_damage(&root, Some(def), id, 100, level, 1);
+            assert_eq!(hit.phys_dmg, 100 + coefficient * level);
+            assert_eq!((hit.deadly_pct, hit.steal_life, hit.steal_mana), bonuses);
+        }
+    }
+}
+
+#[test]
+fn rpek_fire_sources_and_enhancement_are_separate() {
+    use crate::player::{AuraStateBonus, PlayerSkill, SkillDef};
+    if lua_lib().is_err() && std::env::var_os("JX_LUA_LIB").is_none() {
+        return;
+    }
+    let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rpek")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut stats = CharacterStats::new_wood(&tables);
+    let mut weapon = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    weapon.magic = vec![crate::item::MagicLine { attr_id: 162, val: 20, param3: 0 }];
+    stats.equipped[2] = Some(weapon);
+    stats.set_aura_bonus(913, AuraStateBonus {
+        add_fire_dmg: 10,
+        add_fire_magic: 5,
+        fire_enhance_p: 20,
+        ..Default::default()
+    });
+    let learned = [910, 912].map(|id| PlayerSkill { id, level: 1, exp: 0 });
+    let evaluate = |id, level| {
+        let mut hit = SkillDef::evaluate_skill_damage_with_passives_and_energy(
+            &root, Some(&tables), &learned, tables.skill_def(id), id, 100, level, 15, 42,
+        );
+        stats.snapshot_equip_elem_damage(&mut hit);
+        hit
+    };
+    for level in [1, 10, 20] {
+        // `CalcFireAttribDamage` (`0x08092c10`): `fire_enh` (10+20+20=50%) boosts only the
+        // skill's own `firedamage_v` `max` (after `synergy_pct` 50% for 145), NOT `addfiremagic_v` (20),
+        // Energy (15), aura `add_fire_magic` (5), `addfiredamage_v` (30), or aura `add_fire_dmg` (10).
+        let inner = evaluate(145, level);
+        let inner_skill = 15 * level;
+        assert_eq!((inner.elem_dmg, inner.eq_fire), (inner_skill + inner_skill * 50 / 100 + 40, 0));
+        let outer = evaluate(135, level);
+        let outer_skill = 10 * level;
+        assert_eq!((outer.elem_dmg, outer.eq_fire), (outer_skill + outer_skill * 50 / 100, 40));
+    }
+    let unrelated = evaluate(911, 1);
+    assert_eq!((unrelated.elem_dmg, unrelated.eq_fire), (5, 0));
+}
+
+#[test]
 fn team_view_values_match_spec_r9() {
     let none = ScriptTeamView::default();
     assert_eq!((none.size(), none.member(1)), (0, 0));
@@ -11,6 +225,7 @@ fn team_view_values_match_spec_r9() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn lua_team_functions_and_leave_team() {
     let Some(base) = server_data() else { return };
     let tables = PlayerTables::load(&base);
@@ -55,6 +270,7 @@ fn server_data() -> Option<DataRoot> {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -134,6 +350,7 @@ fn tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_script_is_identical_across_all_5_starter_villages() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -237,6 +454,7 @@ fn sandbox_blocks_infinite_loop() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn animal_lua_six_arg_computes_nonzero_damage_and_hp() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = jx_data::DataRoot::open(path) else { return };
@@ -257,6 +475,7 @@ fn animal_lua_six_arg_computes_nonzero_damage_and_hp() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn standard_lua_computes_deer_and_hedgehog_stats() {
     let Some(root) = server_data() else { return };
     let mut eval = NpcLevelScriptEvaluator::new(&root);
@@ -275,6 +494,7 @@ fn standard_lua_computes_deer_and_hedgehog_stats() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_east_gate_trap_toggles_fight_state_and_pos() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -299,6 +519,7 @@ fn baling_east_gate_trap_toggles_fight_state_and_pos() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_martial_master_quest_teaches_khinh_cong_210() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -408,6 +629,7 @@ fn baling_martial_master_quest_teaches_khinh_cong_210() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn all_10_sect_masters_run_without_vng_event_errors() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -452,6 +674,7 @@ fn all_10_sect_masters_run_without_vng_event_errors() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn wudu_lv10_sangzhu_accept_and_complete() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -510,6 +733,7 @@ fn wudu_lv10_sangzhu_accept_and_complete() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -562,6 +786,7 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn all_117_worlds_dialog_npcs_and_callbacks_work() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -787,6 +1012,7 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
     assert_eq!(
         strip_describe_tags("<#><link=image[0,13]:\\spr\\foo.spr>Mạc Sầu<link>: Xin chào<enter><color=red>Hoàng Kim<color>"),
@@ -862,6 +1088,7 @@ fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
     assert_eq!(pv.stats.skill_points, 12);
 }
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn collectmeat_pickup_increments_uworld1065_and_consumes_item() {
     let Ok(root) = DataRoot::open("../../data/server") else {
         return;
@@ -903,6 +1130,7 @@ fn collectmeat_pickup_increments_uworld1065_and_consumes_item() {
     }
 }
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn long_wu_collectmeat_wushi_to_long_wu_flow() {
     let Ok(root) = DataRoot::open("../../data/server") else {
         return;
@@ -981,6 +1209,7 @@ fn long_wu_collectmeat_wushi_to_long_wu_flow() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn yboss_tboss_zboss_grant_real_items_via_add_item_and_catalog() {
     let Ok(root) = DataRoot::open("../../data/server") else {
         return;
@@ -1085,6 +1314,7 @@ fn yboss_tboss_zboss_grant_real_items_via_add_item_and_catalog() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
     let Ok(root) = DataRoot::open("../../data/server") else {
         return;
@@ -1158,6 +1388,7 @@ fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
     let Ok(root) = DataRoot::open("../../data/server") else {
         return;
@@ -1242,6 +1473,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn uworld1000_city_chain_300_to_440_end_to_end() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -1389,6 +1621,7 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn partner_get_cur_partner_reports_no_summoned_companion() {
     let Some(base) = server_data() else { return };
     let tables = PlayerTables::load(&base);
@@ -1420,6 +1653,7 @@ fn partner_get_cur_partner_reports_no_summoned_companion() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn activity_functionlib_loads_lib_table() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -1442,6 +1676,7 @@ fn activity_functionlib_loads_lib_table() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_grocery_opens_dailog_class_dialog() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -1474,6 +1709,7 @@ fn baling_grocery_opens_dailog_class_dialog() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_blacksmith_opens_task_say_dialog() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -1506,6 +1742,7 @@ fn baling_blacksmith_opens_task_say_dialog() {
 
 /// `repute_head.lua` must win over the stub of the prelude, or reputation opens no quest.
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn reputation_opens_the_quest_that_asks_for_it() {
     let Some(root) = server_data() else { return };
     let script = r"\script\中原北区\汴京\汴京\npc\汴京_路人15刘员外对话.lua";
@@ -1527,6 +1764,7 @@ fn reputation_opens_the_quest_that_asks_for_it() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn clear_skill_island_full_flow() {
     let Some(root) = server_data() else { return };
     if !root.exists(r"\script\global\特殊用地\梦境\npc\路人_叛僧.lua") {
@@ -1639,6 +1877,7 @@ fn clear_skill_island_full_flow() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn all_seven_city_stations_offer_clear_skill_island() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
@@ -1722,6 +1961,7 @@ fn all_seven_city_stations_offer_clear_skill_island() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn get_price_to_waypoint_allows_same_station_and_waypoint_id() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -1751,6 +1991,7 @@ end
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn use_town_portal_and_return_from_portal_match_jx_linux_y() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
@@ -1813,6 +2054,7 @@ end
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn player_timer_mission_and_missing_lua_apis_work() {
     let root_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -1947,6 +2189,7 @@ end
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn scan_scripts_reports_unregistered_original_lua_calls() {
     let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -2060,6 +2303,7 @@ fn scan_scripts_reports_unregistered_original_lua_calls() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn inifile_apis_load_and_get_revivepos_data() {
     let Ok(root) = DataRoot::open("../../data/server") else {
         return;
@@ -2130,6 +2374,7 @@ end
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_lua_grants_stop_before_715_u33b() {
     let Some(root) = server_data() else { return };
     if !root.exists(r"\script\global\skills_table.lua") {
@@ -2193,6 +2438,7 @@ fn assert_tianren_lua_grants(root: &DataRoot, tables: &PlayerTables, script: &st
 }
 
 #[test]
+#[cfg_attr(no_client_data, ignore = "cần data/client")]
 fn tianren_client_shxt_grants_stop_before_715_u33b() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
     let Ok(client) = DataRoot::open(path) else { return };
