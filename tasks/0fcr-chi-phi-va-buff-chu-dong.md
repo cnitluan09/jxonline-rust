@@ -21,6 +21,7 @@ Hiện trạng được kiểm tra trên main `8b335f327f9ff40f1087565aec9b666e2
 - Nhịp đánh dùng Instant với hệ số 0.85/tối thiểu 150 ms ở một số đường; cast thông thường chưa có chốt chung. TimePerCast/TimePerCastOnHorse được nạp nhưng chưa thực thi đầy đủ.
 - `apply_skill_state` đổi cả cấp và thời gian khi cấp mới cao hơn. Caller có thể bỏ qua kết quả áp dụng rồi vẫn thay bonus. Lua AddSkillState chưa chuyển đủ cờ qua outcome.
 - Chưa nạp TargetOnly/TargetNoNpc. TargetObj cần truy dấu thực thi, không thể suy rằng getter tương đương điều kiện server.
+- Lệnh `aura` trong `listen/commands.rs` bật trực tiếp qua apply_aura_buff_now, không đi qua cast. Các task chi phí/mục tiêu/cadence phải phân biệt chọn/tắt với thi triển theo bản gốc; task lịch aura kiểm tra cả nhánh immediate.
 - `aura.rs`: `npc_missing_poison` làm phát thêm ngoài lịch đang dùng. Pha/chu kỳ gốc cần được xác minh trước khi thay.
 
 ## Căn cứ và giới hạn xác minh
@@ -42,7 +43,7 @@ Nguồn RE duy nhất là `re/dump/jx_linux_y`. Khi lập kế hoạch đã đ�
 
 Mã giả nhánh state thông thường cho thấy cùng cấp làm mới thời gian, cấp thấp bị bỏ qua, cấp cao thay thuộc tính/cấp nhưng không gán lại thời gian còn lại. Force và nStateType có nhánh riêng. Phải đối chiếu DWARF/offset state trước khi sửa test hoặc implementation; không khái quát quy tắc này sang toàn bộ curse/poison.
 
-Đã kiểm tra `data/client/settings/skills.txt` của client SHXT: 704 dòng; SkillCostType 0 có 685 dòng, loại 2 có 18 dòng, loại 1 có một dòng (ID 210, CostValue 50); 255 dòng có skill_cost_v; 275 dòng TimePerCast khác 0; 148 dòng TargetOnly=1, hai dòng TargetNoNpc=1 và không dòng nào TargetObj=1. Ánh xạ loại chi phí và biên tài nguyên phải xác nhận bằng KNpc::Cost, không đoán từ bảng.
+Đã kiểm tra `data/client/settings/skills.txt` của client SHXT: 704 dòng; SkillCostType 0 có 685 dòng, loại 2 có 18 dòng, loại 1 có một dòng (ID 210, CostValue 50); 251 dòng có skill_cost_v (255 ô LvlSetting, có dòng khai báo lặp); 275 dòng TimePerCast khác 0; 148 dòng TargetOnly=1, hai dòng TargetNoNpc=1 và không dòng nào TargetObj=1. Ánh xạ loại chi phí và biên tài nguyên phải xác nhận bằng KNpc::Cost, không đoán từ bảng.
 
 Ưu tiên Lua/bảng trong `data/client/`. Nếu task con cần dùng file từ thư mục server vì client không có, phải báo người dùng chính xác file và lý do trước khi dựa vào nó. Không chuyển biểu thức Lua thành Rust. Loại bỏ hook partner hoặc hệ hậu SHXT trong binary 6.0.
 
@@ -52,18 +53,19 @@ Mã giả nhánh state thông thường cho thấy cùng cấp làm mới thời
 | --- | --- | --- | --- |
 | [y0a9](y0a9-chi-phi-skill-theo-du-lieu.md) | Chi phí theo Lua/bảng và loại tài nguyên | Không | open |
 | [gftg](gftg-dieu-kien-muc-tieu-ky-nang.md) | Mục tiêu, vũ khí/ngựa, kiểu thi triển | Không | open |
-| [27pu](27pu-nhip-va-cooldown-thi-trien.md) | Nhịp hành động và cooldown từng skill | y0a9, gftg | open, chờ deps |
+| [27pu](27pu-nhip-va-cooldown-thi-trien.md) | Nhịp hành động và cooldown từng skill | y0a9, gftg, uk2n | open, chờ deps |
 | [gpiv](gpiv-ghi-de-trang-thai-ky-nang.md) | State overwrite và cờ Lua | Không | open |
 | [sg7b](sg7b-nhip-phat-vong-sang.md) | Lịch phát aura, không đổi hình học | Không | open |
 | [wew3](wew3-buff-chu-dong-theo-lua.md) | Tích hợp buff Lua, bỏ fallback hồi | y0a9, gftg, 27pu, gpiv, g1p9 | blocked bởi PR #132 |
 
-Thứ tự triển khai: nhận các task không deps; hoàn tất chi phí/mục tiêu trước cadence; sau khi PR #132 merge và các deps hoàn tất mới tích hợp buff. `blocked` chỉ biểu thị chặn ngoài tracker; chờ task deps vẫn là `open`. Không nhận đồng thời các task dùng chung file nếu chưa phối hợp rõ.
+Thứ tự triển khai: nhận các task không deps; hoàn tất chi phí/mục tiêu và uk2n trước cadence; sau khi PR #132 merge và các deps hoàn tất mới tích hợp buff. `blocked` chỉ biểu thị chặn ngoài tracker; chờ task deps vẫn là `open`. Không nhận đồng thời các task dùng chung file nếu chưa phối hợp rõ.
 
 Phối hợp ngoài epic:
 
 - `g1p9` giữ hành vi 93/89/332 và 282; không tạo task con lặp lại. wew3 phụ thuộc g1p9 và tái sử dụng test của nó.
 - [PR #132](https://github.com/huynq55-v3/jxonline-rust/pull/132) giữ phần hồi 269/replenishment. Sau merge phải đọc lại bản thực tế trước khi mở chặn wew3; không sao chép module cũ hay tự đánh dấu PR là đã hoàn tất.
 - `85l6`/[PR #196](https://github.com/huynq55-v3/jxonline-rust/pull/196) giữ hình học AoE; sg7b chỉ thay lịch phát. Theo dõi [PR #133](https://github.com/huynq55-v3/jxonline-rust/pull/133) khi sửa chung đường missile/target.
+- `uk2n` giữ phần nối attackspeed_v/castspeed_v của bị động 252 vào nhịp đánh. 27pu phụ thuộc uk2n để chuyển clock/cadence mà vẫn giữ hiệu lực và test tốc độ từ Lua, không lặp công thức chỉ số.
 - `fdtu` giữ kỹ năng Thiên Ma Giải Thể ID 150 và các curses riêng. ID 150 không đồng nghĩa cấp kỹ năng 150; task con không tự thay giá trị của kỹ năng đó.
 
 ## Kiểm tra phần lập kế hoạch

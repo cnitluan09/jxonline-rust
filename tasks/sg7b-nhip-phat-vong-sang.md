@@ -21,12 +21,13 @@ Task này chỉ xử lý lịch phát. Hình học AoE đang thuộc `85l6`/PR #
 2. Thay điều kiện phát thêm `npc_missing_poison` bằng lịch gốc đã xác minh. Không mặc định giữ `world_frame % 10` nếu bản gốc dùng pha riêng. Mục tiêu mới vào vùng nhận tác dụng ở nhịp hợp lệ kế tiếp, trừ khi bản gốc có ngoại lệ được chứng minh.
 3. Phân biệt nhịp aura với timer tick/stack/decay của poison trên mục tiêu; giữ các quy tắc PK, miễn dịch và stacking đã được xác minh. Giữ cách tính hình học đang có, đối chiếu lại khi `85l6` merge.
 4. Kiểm tra bật lại, đổi cấp, chết/hồi sinh, ra/vào vùng an toàn và nhiều mục tiêu không tự tạo thêm pulse. Không trừ chi phí mỗi pulse nếu chưa có bằng chứng từ luồng gốc.
-5. Viết test điều khiển khung cho lịch phát, mục tiêu mới, pause/resume và độc đang chạy độc lập; tránh test chỉ kiểm tra lại biểu thức modulo của implementation.
+5. Kiểm tra `apply_aura_buff_now` và cả hai đường bật bằng cast/aura trong `listen/commands.rs`. Phân biệt áp dụng buff ngay cho bản thân với phát tác dụng ra xung quanh; đối chiếu bản gốc trước khi giữ/bỏ nhánh immediate. Gửi lặp lệnh bật/đổi cùng aura không được sinh thêm pulse ngoài quy tắc đã RE.
+6. Viết test điều khiển khung cho lịch phát, mục tiêu mới, pause/resume và độc đang chạy độc lập; tránh test chỉ kiểm tra lại biểu thức modulo của implementation.
 
 ## Hoàn thành khi
 
 - [ ] Có RE trực tiếp và `RE.md` về chu kỳ, pha và chuyển trạng thái aura.
-- [ ] Test một/nhiều mục tiêu mới không gây pulse ngoài lịch đạt.
+- [ ] Test một/nhiều mục tiêu mới và gửi lặp cast/aura không gây pulse ngoài lịch đạt; nhánh immediate được đối chiếu bản gốc.
 - [ ] Test bật/tắt, đổi cấp, chết/hồi sinh và vùng an toàn theo bản gốc đạt.
 - [ ] Hồi quy poison/PK và hình học hiện có đạt; lịch tick độc độc lập không bị đổi.
 - [ ] `cargo test -p gameserver` đạt.
