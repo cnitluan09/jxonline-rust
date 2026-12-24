@@ -57,9 +57,16 @@ pub enum SkillElement {
     Fire,
 }
 
+/// Tang Men (Đường Môn) attack skills and traps up to 9x, with the skills they trigger.
+/// Their missiles follow the `KMissle` rules of `jx_linux_y` exactly (epic `7a4k`).
+pub fn is_tangmen_missile_skill(skill_id: u16) -> bool {
+    matches!(skill_id, 45 | 54 | 58 | 227 | 249 | 301..=304 | 339..=342 | 345..=352)
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct SkillDef {
+    pub id: u16,
     pub req_level: i32,
     pub max_level: i32,
     pub attack_radius: i32,
@@ -80,6 +87,9 @@ pub struct SkillDef {
     pub missle_move_kind: i32,
     pub missle_speed: i32,
     pub missle_life_time: i32,
+    /// `MissleHeight` in `Missles.txt` (`KMissle` keeps it as `<< 10`).
+    pub missle_height: i32,
+    pub missle_z_acc: i32,
     pub msls_generate: i32,
     pub msls_generate_data: i32,
     pub wait_time: i32,
@@ -465,8 +475,16 @@ impl SkillDef {
                 out.collide_skill_id = v3 as u16;
             }
         }
-        if let Some(&(v1, _, v3)) = attrs.get("skill_flyevent") {
+        if let Some(&(life, _, _)) = attrs.get("missle_lifetime_v") {
+            if life > 0 && is_tangmen_missile_skill(self.id) {
+                out.missle_life_time = life;
+            }
+        }
+        if let Some(&(v1, v2, v3)) = attrs.get("skill_flyevent") {
             out.fly_event = v1 != 0;
+            if v2 > 0 && is_tangmen_missile_skill(self.id) {
+                out.fly_event_time = v2;
+            }
             if v3 > 0 {
                 out.fly_skill_id = v3 as u16;
             }
@@ -1068,7 +1086,7 @@ impl PlayerTables {
 
         let mut skills = HashMap::new();
         let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32)> =
+        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32)> =
             HashMap::new();
         if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
             let tab = TabFile::parse(&txt);
@@ -1087,6 +1105,8 @@ impl PlayerTables {
                 let move_kind = tab.get_int(row, "MoveKind", 0);
                 let speed = tab.get_int(row, "Speed", 0).max(0);
                 let life_time = tab.get_int(row, "LifeTime", 0).max(0);
+                let height = tab.get_int(row, "MissleHeight", 0);
+                let z_acc = tab.get_int(row, "Zacc", 0);
                 missle_meta.insert(
                     mid,
                     (
@@ -1100,6 +1120,8 @@ impl PlayerTables {
                         move_kind,
                         speed,
                         life_time,
+                        height,
+                        z_acc,
                     ),
                 );
             }
@@ -1153,10 +1175,12 @@ impl PlayerTables {
                     missle_move_kind,
                     missle_speed,
                     missle_life_time,
+                    missle_height,
+                    missle_z_acc,
                 ) = missle_meta
                     .get(&child_skill_id)
                     .copied()
-                    .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0));
+                    .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0));
                 let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
@@ -1187,6 +1211,7 @@ impl PlayerTables {
                 skills.insert(
                     sid,
                     SkillDef {
+                        id: sid,
                         req_level,
                         max_level,
                         attack_radius,
@@ -1207,6 +1232,8 @@ impl PlayerTables {
                         missle_move_kind,
                         missle_speed,
                         missle_life_time,
+                        missle_height,
+                        missle_z_acc,
                         msls_generate,
                         msls_generate_data,
                         wait_time,
@@ -1372,9 +1399,9 @@ pub fn sect_skill_list(faction: &str) -> &'static [u16] {
         "五毒教" | "wudu" | "ngudoc" => &[
             63, 65, 62, 60, 67, 70, 66, 68, 384, 64, 69, 356, 73, 72, 71, 75, 74, 353, 355, 390, 711, 210,
         ],
-        // Nga Mi (19 skills: 10x–120x + Khinh Công)
+        // Nga Mi (18 skills: 10x–90x + Khinh Công)
         "峨嵋派" | "emei" | "ngami" => &[
-            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 712, 210,
+            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 210,
         ],
         // Thúy Yên (16 skills: 10x–120x + Khinh Công)
         "翠烟门" | "cuiyan" | "thuyyen" => &[
@@ -3872,6 +3899,16 @@ mod tests {
     fn load_tables() -> Option<PlayerTables> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         DataRoot::open(path).ok().map(|r| PlayerTables::load(&r))
+    }
+
+    #[test]
+    fn emei_skill_list_stops_at_shxt_90_vuwa() {
+        let expected = [
+            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 210,
+        ];
+        for faction in ["峨嵋派", "emei", "ngami"] {
+            assert_eq!(sect_skill_list(faction), expected, "{faction}");
+        }
     }
 
     #[test]
