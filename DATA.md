@@ -2,6 +2,50 @@
 
 Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` và `gameserver`, nguồn gốc (`SHXT 2006` / `Server 6.0` / `Tự tạo`), và các nhóm dư thừa có thể dọn.
 
+## Đồng bộ nền dữ liệu Thiếu Lâm (#240)
+
+`scripts/shaolin_data_manifest.json` liệt kê chính xác 51 script và 15 map
+(2, 3, 4, 103–114). Công cụ chỉ bổ sung file còn thiếu, giữ nguyên bản dịch/bản vá
+đã có ở đích; không ghi đè `skills_table.lua`, không đổi luật nhiệm vụ hoặc mở map.
+
+Nguồn đầu vào là **cây đã giải nén**, không phải file `.pak`: dùng `pak-export`
+với client SHXT 2006 trước. Tham số client chứa `maps/`, `script/`; tham số server
+là cây server 6.0 có cùng bố cục. Đích cần có sẵn `server/maps/worldset.ini`
+và cấu hình runtime cơ bản của dự án. Công cụ kiểm tra Count/index, map thiếu/trùng
+trước khi ghi; việc đăng ký thêm map cần xác minh riêng, không tự suy từ server 6.0.
+
+```sh
+python3 scripts/sync_shaolin.py CLIENT_SHXT SERVER_60 --output data --check --report /tmp/shaolin-provenance.json
+python3 scripts/sync_shaolin.py CLIENT_SHXT SERVER_60 --output data --report /tmp/shaolin-provenance.json
+python3 -m unittest discover -s scripts -p test_sync_shaolin.py
+cargo test -p gameserver shaolin_manifest_maps_load_with_real_regions
+```
+
+Client SHXT thiếu script NPC nhiệm vụ; những script thiếu ở client được lấy từ
+server đúng theo tên trong manifest. `.wor` và `_Region_C.dat` ưu tiên client;
+`_Region_S.dat` chỉ bổ sung từ server khi client thiếu. Báo cáo JSON ghi đường dẫn,
+nguồn chọn và SHA-256 từng file. Những file đã có được ghi là **giữ nguyên đích**,
+không giả định chúng là bản gốc hay đã kiểm chứng đúng logic. Báo người dùng danh
+sách nguồn server trước khi thực hiện, theo AGENTS.md.
+
+Các Include ngoài manifest phải có sẵn ở runtime chuẩn bị trước; nếu thiếu, công cụ
+báo lỗi trước khi ghi. Nó không tự nhập thư mục `lv120skill`, `150skilltask`,
+`daiyitoushi` hoặc sự kiện đời sau để lấp dependency. Việc lọc menu/hook trong Lua
+thuộc các issue triển khai chuỗi Thiếu Lâm, không thuộc đồng bộ nền.
+
+Kiểm kê runtime khi làm #240: 5.926 file, 10 file geometry client cần bổ sung
+vào server cho phòng 107/108 không có `_Region_S.dat`. Báo cáo `client_only_maps`
+phân biệt fallback địa hình với dữ liệu NPC/trap thật. Bộ test nạp map chỉ xác minh
+loader/WorldSet/vùng thực và NPC trộm kinh map 4; chưa chứng minh mọi callback,
+producer, tọa độ hoặc đường đi hai chiều. Không đánh dấu hoàn tất toàn issue bằng
+kết quả kiểm kê này. UTF-8/BOM/GBK được kiểm tra và chuẩn hóa khi bổ sung script;
+công cụ không tự dịch nội dung hay thay thế bước chạy Lua/thử game.
+
+Nguồn được kiểm tra đầy đủ trước khi ghi. Lỗi ghi có thể bắt được sẽ rollback các
+file vừa tạo; file xuất hiện đồng thời ở đích không bị ghi đè. Báo cáo phải nằm ngoài
+cây nguồn/đích. Cần tránh sửa runtime đồng thời; dừng tiến trình đột ngột không phải
+giao dịch filesystem nguyên tử cho toàn bộ cây.
+
 ## Quy ước chung
 
 - **Đường dẫn trên đĩa luôn viết chữ thường** (`spr/`, `sound/`, `music/`, `ui/`, `font/`, `settings/npcres/`, `script/global/`, `trap/`), dù file `.ini`/`.txt`/`.lua` gốc có thể ghi lẫn hoa/thường.

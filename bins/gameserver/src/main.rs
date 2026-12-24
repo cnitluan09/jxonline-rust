@@ -27,6 +27,8 @@ mod region;
 mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
+#[cfg(test)]
+mod shaolin_data_tests;
 
 use std::env;
 use std::io::Write;
