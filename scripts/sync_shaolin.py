@@ -13,18 +13,47 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
+import struct
 import tempfile
 
-from sync_thuy_yen import BOM, SyncError, find
+from sync_thuy_yen import BOM, SyncError
 
 MANIFEST = Path(__file__).with_name("shaolin_data_manifest.json")
 INCLUDE = re.compile(r'''(?im)^\s*Include\s*\(\s*["']([^"']+)["']''')
 
 
+def ini_entries(raw: bytes, wanted: str) -> list[tuple[bytes, bytes, int, int]]:
+    """Return entries in one section, retaining byte positions for narrow edits."""
+    section = b""
+    entries = []
+    offset = 0
+    for line in raw.splitlines(keepends=True):
+        clean = line.removeprefix(BOM).split(b";", 1)[0].split(b"#", 1)[0].strip()
+        if clean.startswith(b"[") and clean.endswith(b"]"):
+            section = clean[1:-1].strip().lower()
+        elif section == wanted.encode().lower() and b"=" in clean:
+            key, value = clean.split(b"=", 1)
+            entries.append((key.strip().lower(), value.strip(), offset, offset + len(line.rstrip(b"\r\n"))))
+        offset += len(line)
+    return entries
+
+
+def world_entries(raw: bytes) -> list[tuple[int, int]]:
+    rows = [(k, v) for k, v, _, _ in ini_entries(raw, "World") if k.startswith(b"world")]
+    try:
+        entries = [(int(k[5:]), int(v)) for k, v in rows]
+        if any(k != f"world{index:02}".encode() for (k, _), (index, _) in zip(rows, entries)):
+            raise ValueError("World key must match the loader's zero-padded key")
+        return entries
+    except ValueError as err:
+        raise SyncError("WorldSet: mã map/index không hợp lệ") from err
+
+
 def check_worldset(raw: bytes, ids: list[int]) -> list[int]:
-    counts = re.findall(rb"(?mi)^Count\s*=\s*(\d+)\s*$", raw)
-    entries = [(int(k), int(v)) for k, v in re.findall(rb"(?mi)^World(\d+)\s*=\s*(\d+)\s*$", raw)]
-    if len(counts) != 1 or sorted(k for k, _ in entries) != list(range(int(counts[0]))):
+    counts = [v for k, v, _, _ in ini_entries(raw, "Init") if k == b"count"]
+    entries = world_entries(raw)
+    if len(counts) != 1 or not counts[0].isdigit() or sorted(k for k, _ in entries) != list(range(int(counts[0]))):
         raise SyncError("WorldSet: Count/index không khớp hoặc trùng index")
     for mid in ids:
         if sum(v == mid for _, v in entries) > 1:
@@ -36,24 +65,46 @@ def register_worlds(raw: bytes, ids: list[int]) -> bytes:
     missing = check_worldset(raw, ids)
     if not missing:
         return raw
-    entries = list(re.finditer(rb"(?mi)^World\d+\s*=[^\r\n]*", raw))
+    entries = [e for e in ini_entries(raw, "World") if e[0].startswith(b"world")]
     if not entries:
         raise SyncError("WorldSet rỗng: cần cấu hình runtime cơ bản trước")
     count = len(entries)
     eol = b"\r\n" if b"\r\n" in raw else b"\n"
     extra = b"".join(eol + f"World{count+i:02}={mid}".encode() for i, mid in enumerate(missing))
-    end = entries[-1].end()
+    end = entries[-1][3]
     result = raw[:end] + extra + raw[end:]
-    return re.sub(rb"(?mi)^Count\s*=\s*\d+", f"Count={count+len(missing)}".encode(), result, count=1)
+    _, _, start, end = next(e for e in ini_entries(result, "Init") if e[0] == b"count")
+    line = re.sub(rb"(?i)(Count\s*=\s*)\d+", lambda m: m[1] + str(count + len(missing)).encode(), result[start:end], count=1)
+    return result[:start] + line + result[end:]
+
+
+def check_maplist(raw: bytes, maps: dict[str, str]) -> None:
+    entries = ini_entries(raw, "List")
+    for mid, folder in maps.items():
+        values = [v for k, v, _, _ in entries if k == mid.encode()]
+        if len(values) != 1:
+            raise SyncError(f"MapList: map {mid} thiếu hoặc trùng")
+        try:
+            actual = values[0].decode("utf-8")
+        except UnicodeDecodeError:
+            actual = values[0].decode("gbk")
+        if actual.replace("\\", "/").casefold() != folder.casefold():
+            raise SyncError(f"MapList: map {mid} không trỏ tới {folder}")
 
 
 def safe(root: Path, rel: str) -> Path:
     parts = PurePosixPath(rel).parts
     if not parts or rel.startswith("/") or ".." in parts or "\\" in rel:
         raise SyncError(f"Đường dẫn không hợp lệ: {rel}")
-    path = find(root, rel) or root.joinpath(*parts)
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise SyncError(f"Đường dẫn thoát khỏi thư mục: {rel}")
+    boundary = root.resolve()
+    path = root
+    for part in parts:
+        matches = [p for p in path.iterdir() if p.name.casefold() == part.casefold()] if path.is_dir() else []
+        if len(matches) > 1:
+            raise SyncError(f"Đường dẫn mơ hồ do trùng chữ hoa/thường: {rel}")
+        path = matches[0] if matches else path / part.lower()
+        if path.is_symlink() and not path.resolve().is_relative_to(boundary):
+            raise SyncError(f"Đường dẫn thoát khỏi thư mục: {rel}")
     return path
 
 
@@ -79,6 +130,22 @@ def validate_wor(raw: bytes) -> None:
     left, top, right, bottom = map(int, rect.groups())
     if left > right or top > bottom:
         raise SyncError(".wor có rect đảo ngược")
+
+
+def validate_region(raw: bytes) -> None:
+    # Same combined Region_S/Region_C container read by jx-data::obstacles_of.
+    if len(raw) < 4:
+        raise SyncError("Vùng bị cắt header")
+    count = struct.unpack_from("<I", raw)[0]
+    table_end = 4 + count * 8
+    if not 1 <= count <= 32 or table_end > len(raw):
+        raise SyncError("Vùng có bảng section không hợp lệ")
+    for index in range(count):
+        offset, size = struct.unpack_from("<II", raw, 4 + index * 8)
+        if size and table_end + offset + size > len(raw):
+            raise SyncError("Section vùng vượt quá file")
+        if index == 0 and size not in (0, 16 * 32 * 4):
+            raise SyncError("Section vật cản sai kích thước")
 
 
 def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict, dict]:
@@ -110,6 +177,8 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
         report["files"].append({"path": rel, "source": source, "sha256": hashlib.sha256(raw).hexdigest()})
         if rel.lower().endswith(".wor"):
             validate_wor(raw)
+        elif rel.lower().endswith(("_region_s.dat", "_region_c.dat")):
+            validate_region(raw)
         if lua:
             text = script_bytes(raw).decode("utf-8-sig")
             for ref in INCLUDE.findall(text):
@@ -172,6 +241,7 @@ def commit_files(writes: dict[Path, bytes], expected: dict[Path, bytes] | None =
             if dest in expected:
                 if dest.read_bytes() != expected[dest]:
                     raise SyncError(f"File thay đổi sau khi kiểm tra: {dest}")
+                tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
                 os.replace(tmp, dest)
                 published.append(dest)
                 continue
@@ -203,6 +273,7 @@ def main() -> int:
         if args.report and any(args.report.resolve().is_relative_to(root.resolve()) for root in (args.output, args.client, args.server)):
             raise SyncError("Báo cáo phải nằm ngoài cây dữ liệu nguồn/đích")
         manifest = json.loads(MANIFEST.read_text())
+        check_maplist(safe(args.output, "server/settings/maplist.ini").read_bytes(), manifest["maps"])
         registry = safe(args.output, "server/maps/worldset.ini")
         old_registry = registry.read_bytes()
         new_registry = register_worlds(old_registry, [int(mid) for mid in manifest["maps"]])

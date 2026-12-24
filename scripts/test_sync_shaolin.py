@@ -1,6 +1,8 @@
 """Hồi quy đồng bộ dữ liệu: dùng fixture độc lập, không cần data/."""
 from pathlib import Path
 import json
+import stat
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,8 +21,9 @@ class SyncTests(unittest.TestCase):
         self.wor = b"[MAIN]\nrect=1,2,3,4\n"
         self.put(self.client, "maps/cave.wor", self.wor)
         self.put(self.server, "maps/cave.wor", b"server-wor")
-        self.put(self.client, "maps/cave/v_001/001_region_c.dat", b"terrain")
-        self.put(self.server, "maps/cave/v_001/001_region_s.dat", b"npcs")
+        self.region = struct.pack("<III", 1, 0, 0)
+        self.put(self.client, "maps/cave/v_001/001_region_c.dat", self.region)
+        self.put(self.server, "maps/cave/v_001/001_region_s.dat", self.region)
 
     def put(self, root, rel, raw):
         path = root / rel
@@ -89,6 +92,29 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(sync.SyncError):
             self.plan()
 
+    def test_new_files_reuse_existing_mixed_case_parents(self):
+        self.out.mkdir()
+        server = self.out / "Server"
+        (server / "Maps").mkdir(parents=True)
+        writes, _ = self.plan()
+        self.assertIn(server / "Maps/cave.wor", writes)
+        self.assertNotIn(self.out / "server/maps/cave.wor", writes)
+        sync.commit_files(writes)
+        self.assertEqual(self.plan()[0], {})
+
+    def test_case_collision_is_rejected(self):
+        self.out.mkdir()
+        # Model Linux's two distinct names even on a case-insensitive host.
+        with patch.object(Path, "iterdir", return_value=iter([self.out / "Server", self.out / "server"])), self.assertRaises(sync.SyncError):
+            sync.safe(self.out, "server/script/npc.lua")
+
+    def test_truncated_region_cannot_enable_world(self):
+        for raw in (b"bad", struct.pack("<I", 32), struct.pack("<III", 1, 999, 2048)):
+            self.put(self.server, "maps/cave/v_001/001_region_s.dat", raw)
+            with self.assertRaises(sync.SyncError):
+                self.plan()
+            self.assertFalse(self.out.exists())
+
     def test_publish_failure_rolls_back_and_keeps_concurrent_edit(self):
         a, b = self.out / "a", self.out / "b"
         self.put(self.out, "b", b"concurrent")
@@ -98,16 +124,17 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(b.read_bytes(), b"concurrent")
         self.assertEqual(list(self.out.glob(".shaolin-*")), [])
 
-    def test_worldset_rejects_wrong_count_duplicate_or_missing_world(self):
+    def test_worldset_rejects_wrong_count_or_duplicate_and_adds_missing_world(self):
         raw = b"[Init]\nCount=2\n[World]\nWorld00=4\nWorld01=103\n"
         self.assertEqual(sync.check_worldset(raw, [4, 103]), [])
         updated = sync.register_worlds(raw, [4, 103, 107])
         self.assertEqual(sync.check_worldset(updated, [4, 103, 107]), [])
         self.assertEqual(sync.register_worlds(updated, [4, 103, 107]), updated)
         for raw in (
-            b"Count=3\nWorld00=4\nWorld01=103\n",
-            b"Count=2\nWorld00=4\nWorld00=103\n",
-            b"Count=2\nWorld00=4\nWorld01=4\n",
+            b"[Init]\nCount=3\n[World]\nWorld00=4\nWorld01=103\n",
+            b"[Init]\nCount=2\n[World]\nWorld00=4\nWorld00=103\n",
+            b"[Init]\nCount=2\n[World]\nWorld00=4\nWorld01=4\n",
+            b"[Init]\nCount=1\n[World]\nWorld0=4\n",
         ):
             with self.assertRaises(sync.SyncError):
                 sync.check_worldset(raw, [4, 103])
@@ -122,9 +149,26 @@ class SyncTests(unittest.TestCase):
             sync.commit_files({registry: b"new"}, {registry: b"stale"})
         self.assertEqual(registry.read_bytes(), b"old")
 
+    def test_registry_preserves_permissions_and_other_sections(self):
+        raw = b"[Other]\r\nCount=999\r\n[Init]\r\nCount=1 ; keep\r\n[World]\r\nWorld00=4\r\n"
+        updated = sync.register_worlds(raw, [4, 107])
+        self.assertIn(b"[Other]\r\nCount=999", updated)
+        self.assertIn(b"Count=2 ; keep", updated)
+        self.assertEqual(sync.check_worldset(updated, [4, 107]), [])
+        registry = self.put(self.out, "worldset.ini", raw)
+        registry.chmod(0o640)
+        sync.commit_files({registry: updated}, {registry: raw})
+        self.assertEqual(stat.S_IMODE(registry.stat().st_mode), 0o640)
+
+    def test_maplist_must_match_registered_ids(self):
+        sync.check_maplist(b"[List]\n4=cave\n", {"4": "cave"})
+        for raw in (b"[List]\n4=wrong\n", b"[Other]\n4=cave\n", b"[List]\n4=cave\n4=cave\n"):
+            with self.assertRaises(sync.SyncError):
+                sync.check_maplist(raw, {"4": "cave"})
     def test_cli_check_and_missing_dependency_never_write(self):
         manifest = self.put(self.base, "manifest.json", json.dumps(self.manifest).encode())
-        self.put(self.out, "server/maps/worldset.ini", b"Count=1\nWorld00=4\n")
+        self.put(self.out, "server/maps/worldset.ini", b"[Init]\nCount=1\n[World]\nWorld00=4\n")
+        self.put(self.out, "server/settings/maplist.ini", b"[List]\n4=cave\n")
         args = ["sync_shaolin", str(self.client), str(self.server), "--output", str(self.out), "--check"]
         with patch.object(sync, "MANIFEST", manifest), patch("sys.argv", args):
             self.assertEqual(sync.main(), 0)

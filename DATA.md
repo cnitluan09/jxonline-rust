@@ -12,8 +12,9 @@ map trong manifest sau khi kiểm tra đủ dữ liệu nguồn.
 Nguồn đầu vào là **cây đã giải nén**, không phải file `.pak`: dùng `pak-export`
 với client SHXT 2006 trước. Tham số client chứa `maps/`, `script/`; tham số server
 là cây server 6.0 có cùng bố cục. Đích cần có sẵn `server/maps/worldset.ini`
-và cấu hình runtime cơ bản của dự án. Công cụ kiểm tra Count/index, map thiếu/trùng
-trước khi ghi; map trong manifest lấy theo MapList của client SHXT, không tự mở
+và `server/settings/maplist.ini` của runtime cơ bản. Công cụ đối chiếu ID/thư mục
+map trong MapList đích và Count/index ở đúng section của WorldSet trước khi ghi.
+Map trong manifest lấy theo MapList của client SHXT, không tự mở
 thêm map từ server 6.0. WorldSet được cập nhật sau cùng và rollback nếu ghi lỗi.
 
 ```sh
@@ -47,7 +48,11 @@ công cụ không tự dịch nội dung hay thay thế bước chạy Lua/thử
 Nguồn được kiểm tra đầy đủ trước khi ghi. Lỗi ghi có thể bắt được sẽ rollback các
 file vừa tạo; file xuất hiện đồng thời ở đích không bị ghi đè. Báo cáo phải nằm ngoài
 cây nguồn/đích. Cần tránh sửa runtime đồng thời; dừng tiến trình đột ngột không phải
-giao dịch filesystem nguyên tử cho toàn bộ cây.
+giao dịch filesystem nguyên tử cho toàn bộ cây. File WorldSet giữ nguyên quyền
+truy cập sau cập nhật. Header/bounds section của Region_C/Region_S được kiểm tra
+theo định dạng container mà loader hiện tại đọc; đây chưa phải kiểm chứng toàn bộ
+nội dung NPC/obj/trap bên trong. Đường dẫn mới dùng lại thư mục cha đã tồn tại
+không phân biệt hoa/thường và từ chối các tên mơ hồ trên filesystem phân biệt case.
 
 ## Quy ước chung
 
