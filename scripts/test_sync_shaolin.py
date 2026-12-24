@@ -55,6 +55,7 @@ class SyncTests(unittest.TestCase):
 
     def test_client_only_geometry_is_not_reported_as_server_npcs(self):
         (self.server / "maps/cave/v_001/001_region_s.dat").unlink()
+        self.manifest["client_only_maps"] = ["4"]
         writes, report = self.plan()
         self.assertEqual(report["client_only_maps"], ["4"])
         self.assertTrue(any(str(p).endswith("server/maps/cave/v_001/001_region_c.dat") for p in writes))
@@ -165,6 +166,17 @@ class SyncTests(unittest.TestCase):
         for raw in (b"[List]\n4=wrong\n", b"[Other]\n4=cave\n", b"[List]\n4=cave\n4=cave\n"):
             with self.assertRaises(sync.SyncError):
                 sync.check_maplist(raw, {"4": "cave"})
+    def test_wor_with_utf8_bom_is_accepted(self):
+        sync.validate_wor(b"\xef\xbb\xbf[MAIN]\nrect=0,0,1,1\n")
+
+    def test_missing_server_region_requires_client_only_declaration(self):
+        (self.server / "maps/cave/v_001/001_region_s.dat").unlink()
+        with self.assertRaises(sync.SyncError):
+            self.plan()
+        self.manifest["client_only_maps"] = ["4"]
+        _, report = self.plan()
+        self.assertEqual(report["client_only_maps"], ["4"])
+
     def test_cli_check_and_missing_dependency_never_write(self):
         manifest = self.put(self.base, "manifest.json", json.dumps(self.manifest).encode())
         self.put(self.out, "server/maps/worldset.ini", b"[Init]\nCount=1\n[World]\nWorld00=4\n")

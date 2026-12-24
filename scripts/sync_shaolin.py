@@ -124,6 +124,8 @@ def script_bytes(raw: bytes) -> bytes:
 
 
 def validate_wor(raw: bytes) -> None:
+    if raw.startswith(BOM):
+        raw = raw[len(BOM):]
     rect = re.search(rb"(?mi)^rect\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*$", raw)
     if not re.search(rb"(?mi)^\[MAIN\]\s*$", raw) or rect is None:
         raise SyncError(".wor thiếu MAIN/rect")
@@ -204,9 +206,12 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
                         if path.is_file() and path.name.lower().endswith(suffix):
                             key = path.relative_to(base).as_posix().lower()
                             files[key] = path
+            allowed_client_only = {str(x) for x in manifest.get("client_only_maps", ())}
             if not files and side == "server":
-                # The existing loader accepts client geometry when a room has
-                # no server region. Report that this does NOT supply NPC/traps.
+                if mid not in allowed_client_only:
+                    raise SyncError(f"Map {mid}: thiếu vùng {suffix} (chưa khai báo trong client_only_maps)")
+                # Only rooms explicitly declared in `client_only_maps` may fall back to
+                # client geometry (they do NOT supply server NPC/trap data).
                 base = safe(client, rel)
                 if base.is_dir():
                     files = {p.relative_to(base).as_posix().lower(): p for p in base.rglob("*") if p.is_file() and p.name.lower().endswith("_region_c.dat")}
