@@ -6,13 +6,15 @@ Tài liệu liệt kê toàn bộ nhóm dữ liệu cần thiết cho `client` v
 
 `scripts/shaolin_data_manifest.json` liệt kê chính xác 51 script và 15 map
 (2, 3, 4, 103–114). Công cụ chỉ bổ sung file còn thiếu, giữ nguyên bản dịch/bản vá
-đã có ở đích; không ghi đè `skills_table.lua`, không đổi luật nhiệm vụ hoặc mở map.
+đã có ở đích; không ghi đè `skills_table.lua`, không đổi luật nhiệm vụ. Chỉ đăng ký
+map trong manifest sau khi kiểm tra đủ dữ liệu nguồn.
 
 Nguồn đầu vào là **cây đã giải nén**, không phải file `.pak`: dùng `pak-export`
 với client SHXT 2006 trước. Tham số client chứa `maps/`, `script/`; tham số server
 là cây server 6.0 có cùng bố cục. Đích cần có sẵn `server/maps/worldset.ini`
 và cấu hình runtime cơ bản của dự án. Công cụ kiểm tra Count/index, map thiếu/trùng
-trước khi ghi; việc đăng ký thêm map cần xác minh riêng, không tự suy từ server 6.0.
+trước khi ghi; map trong manifest lấy theo MapList của client SHXT, không tự mở
+thêm map từ server 6.0. WorldSet được cập nhật sau cùng và rollback nếu ghi lỗi.
 
 ```sh
 python3 scripts/sync_shaolin.py CLIENT_SHXT SERVER_60 --output data --check --report /tmp/shaolin-provenance.json
@@ -34,7 +36,8 @@ báo lỗi trước khi ghi. Nó không tự nhập thư mục `lv120skill`, `15
 thuộc các issue triển khai chuỗi Thiếu Lâm, không thuộc đồng bộ nền.
 
 Kiểm kê runtime khi làm #240: 5.926 file, 10 file geometry client cần bổ sung
-vào server cho phòng 107/108 không có `_Region_S.dat`. Báo cáo `client_only_maps`
+vào server cho phòng 107/108 không có `_Region_S.dat`, cùng đăng ký 107/108 còn
+thiếu trong WorldSet. Báo cáo `client_only_maps`
 phân biệt fallback địa hình với dữ liệu NPC/trap thật. Bộ test nạp map chỉ xác minh
 loader/WorldSet/vùng thực và NPC trộm kinh map 4; chưa chứng minh mọi callback,
 producer, tọa độ hoặc đường đi hai chiều. Không đánh dấu hoàn tất toàn issue bằng

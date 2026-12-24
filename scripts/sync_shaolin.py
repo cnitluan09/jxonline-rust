@@ -21,14 +21,30 @@ MANIFEST = Path(__file__).with_name("shaolin_data_manifest.json")
 INCLUDE = re.compile(r'''(?im)^\s*Include\s*\(\s*["']([^"']+)["']''')
 
 
-def check_worldset(raw: bytes, ids: list[int]) -> None:
+def check_worldset(raw: bytes, ids: list[int]) -> list[int]:
     counts = re.findall(rb"(?mi)^Count\s*=\s*(\d+)\s*$", raw)
     entries = [(int(k), int(v)) for k, v in re.findall(rb"(?mi)^World(\d+)\s*=\s*(\d+)\s*$", raw)]
     if len(counts) != 1 or sorted(k for k, _ in entries) != list(range(int(counts[0]))):
         raise SyncError("WorldSet: Count/index không khớp hoặc trùng index")
     for mid in ids:
-        if sum(v == mid for _, v in entries) != 1:
-            raise SyncError(f"WorldSet: map {mid} thiếu hoặc trùng; không tự mở map")
+        if sum(v == mid for _, v in entries) > 1:
+            raise SyncError(f"WorldSet: map {mid} trùng")
+    return [mid for mid in ids if not any(v == mid for _, v in entries)]
+
+
+def register_worlds(raw: bytes, ids: list[int]) -> bytes:
+    missing = check_worldset(raw, ids)
+    if not missing:
+        return raw
+    entries = list(re.finditer(rb"(?mi)^World\d+\s*=[^\r\n]*", raw))
+    if not entries:
+        raise SyncError("WorldSet rỗng: cần cấu hình runtime cơ bản trước")
+    count = len(entries)
+    eol = b"\r\n" if b"\r\n" in raw else b"\n"
+    extra = b"".join(eol + f"World{count+i:02}={mid}".encode() for i, mid in enumerate(missing))
+    end = entries[-1].end()
+    result = raw[:end] + extra + raw[end:]
+    return re.sub(rb"(?mi)^Count\s*=\s*\d+", f"Count={count+len(missing)}".encode(), result, count=1)
 
 
 def safe(root: Path, rel: str) -> Path:
@@ -54,6 +70,15 @@ def script_bytes(raw: bytes) -> bytes:
         except UnicodeDecodeError as err:
             raise SyncError("Script không phải UTF-8/GBK hợp lệ") from err
     return BOM + text.encode("utf-8")
+
+
+def validate_wor(raw: bytes) -> None:
+    rect = re.search(rb"(?mi)^rect\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*$", raw)
+    if not re.search(rb"(?mi)^\[MAIN\]\s*$", raw) or rect is None:
+        raise SyncError(".wor thiếu MAIN/rect")
+    left, top, right, bottom = map(int, rect.groups())
+    if left > right or top > bottom:
+        raise SyncError(".wor có rect đảo ngược")
 
 
 def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict, dict]:
@@ -83,6 +108,8 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
                 raise SyncError(f"Nguồn rỗng: {rel}")
             writes[dest] = raw
         report["files"].append({"path": rel, "source": source, "sha256": hashlib.sha256(raw).hexdigest()})
+        if rel.lower().endswith(".wor"):
+            validate_wor(raw)
         if lua:
             text = script_bytes(raw).decode("utf-8-sig")
             for ref in INCLUDE.findall(text):
@@ -129,8 +156,9 @@ def plan(client: Path, server: Path, output: Path, manifest: dict) -> tuple[dict
     return writes, report
 
 
-def commit_files(writes: dict[Path, bytes]) -> None:
+def commit_files(writes: dict[Path, bytes], expected: dict[Path, bytes] | None = None) -> None:
     """Stage all bytes, then publish; rollback newly added files on any exception."""
+    expected = expected or {}
     staged = []
     published = []
     try:
@@ -141,13 +169,22 @@ def commit_files(writes: dict[Path, bytes]) -> None:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(content)
         for tmp, dest in staged:
+            if dest in expected:
+                if dest.read_bytes() != expected[dest]:
+                    raise SyncError(f"File thay đổi sau khi kiểm tra: {dest}")
+                os.replace(tmp, dest)
+                published.append(dest)
+                continue
             # Exclusive creation also protects edits made after planning.
             with dest.open("xb") as stream:
                 published.append(dest)
                 stream.write(tmp.read_bytes())
     except BaseException:
         for dest in reversed(published):
-            dest.unlink()
+            if dest in expected:
+                dest.write_bytes(expected[dest])
+            else:
+                dest.unlink()
         raise
     finally:
         for tmp, _ in staged:
@@ -167,15 +204,19 @@ def main() -> int:
             raise SyncError("Báo cáo phải nằm ngoài cây dữ liệu nguồn/đích")
         manifest = json.loads(MANIFEST.read_text())
         registry = safe(args.output, "server/maps/worldset.ini")
-        check_worldset(registry.read_bytes(), [int(mid) for mid in manifest["maps"]])
+        old_registry = registry.read_bytes()
+        new_registry = register_worlds(old_registry, [int(mid) for mid in manifest["maps"]])
         writes, report = plan(args.client, args.server, args.output, manifest)
+        report["register_maps"] = check_worldset(old_registry, [int(mid) for mid in manifest["maps"]])
+        if old_registry != new_registry:
+            writes[registry] = new_registry
         if args.report:
             args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         print(f"{len(report['files'])} file đã kiểm tra; {len(writes)} file cần bổ sung")
         if report["missing_includes"]:
             raise SyncError("Chưa có Include ngoài manifest: " + ", ".join(report["missing_includes"]))
         if not args.check:
-            commit_files(writes)
+            commit_files(writes, {registry: old_registry})
         return 0
     except (SyncError, OSError, ValueError) as err:
         print(f"LỖI: {err}")
