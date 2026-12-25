@@ -423,6 +423,51 @@ lua_cb!(cb_set_npc_script, |ctx, lib, l| {
     0
 });
 
+// `GetNpcParam(nNpcIndex, nParamIndex)` (`0x81d5890`, `Lua_GetNpcScriptParam`).
+lua_cb!(cb_get_npc_param, |_ctx, lib, l| {
+    let npc_index = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let param_idx = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let val = if (0..8).contains(&param_idx) {
+        NPC_INFO.with(|cell| {
+            cell.borrow()
+                .get(&npc_index)
+                .map(|n| n.params[param_idx as usize])
+                .unwrap_or(0)
+        })
+    } else {
+        0
+    };
+    (lib.pushinteger)(l, val as i64);
+    1
+});
+
+// `NPCINFO_GetSeries(nNpcIndex)` (`0x81d5750`, `Lua_NPCINFO_GetNpcSeries`).
+lua_cb!(cb_npcinfo_get_series, |_ctx, lib, l| {
+    let npc_index = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let series = NPC_INFO.with(|cell| cell.borrow().get(&npc_index).map(|n| n.series).unwrap_or(0));
+    (lib.pushinteger)(l, series as i64);
+    1
+});
+
+// `ITEM_DropRateItem(nNpcIndex, nCount, szDropFile, nLuck, nMaxLevel, nSeries)` (`0x816aaa0`).
+lua_cb!(cb_item_drop_rate_item, |ctx, lib, l| {
+    let npc_index = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let count = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let file = arg_string(lib, l, 3);
+    let luck = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
+    let max_level = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
+    let series = (lib.tointegerx)(l, 6, ptr::null_mut()) as i32;
+    ctx.world_npc_ops.push(NpcOp::DropRateItem {
+        npc_index,
+        count,
+        file,
+        luck,
+        max_level,
+        series,
+    });
+    0
+});
+
 // --- Mission (`KMission` / `KMissionArray`) Lua APIs ---
 
 fn travel_table(root: &DataRoot, name: &str) -> Vec<Vec<String>> {

@@ -1139,6 +1139,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         n.script = script.clone();
                     }
                 }
+                crate::lua_vm::NpcOp::DropRateItem { .. } => {}
                 crate::lua_vm::NpcOp::Add {
                     template_id,
                     level,

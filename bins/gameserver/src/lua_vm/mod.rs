@@ -1021,6 +1021,21 @@ pub enum NpcOp {
     RevivalAll { world_id: i32 },
     SetCurCamp { npc_id: u32, camp: i32 },
     SetScript { npc_id: u32, script: String },
+    DropRateItem {
+        npc_index: i32,
+        count: i32,
+        file: String,
+        luck: i32,
+        max_level: i32,
+        series: i32,
+    },
+}
+
+/// Per-NPC metadata exposed to Lua callbacks (`GetNpcParam`, `NPCINFO_GetSeries`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LuaNpcInfo {
+    pub series: i32,
+    pub params: [i32; 8],
 }
 
 /// Read-only mission snapshot supplied to Lua callbacks during script execution.
@@ -1069,6 +1084,22 @@ impl Default for LuaWorldSnapshot {
 thread_local! {
     static LUA_WORLD_SNAPSHOT: RefCell<LuaWorldSnapshot> = RefCell::new(LuaWorldSnapshot::default());
     static GIVE_ITEMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    static NPC_INFO: RefCell<HashMap<i32, LuaNpcInfo>> = RefCell::new(HashMap::new());
+}
+
+pub struct NpcInfoGuard(HashMap<i32, LuaNpcInfo>);
+
+impl Drop for NpcInfoGuard {
+    fn drop(&mut self) {
+        NPC_INFO.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
+
+pub fn push_npc_info(info: HashMap<i32, LuaNpcInfo>) -> NpcInfoGuard {
+    let prev = NPC_INFO.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), info));
+    NpcInfoGuard(prev)
 }
 
 pub struct GiveItemsGuard(Vec<u32>);
@@ -1455,6 +1486,9 @@ fn register_jx_api(st: &LuaState) {
         ("GetLastDlgNpc", cb_get_last_diag_npc),
         ("GetNpcSettingIdx", cb_get_npc_setting_idx),
         ("GetNpcName", cb_get_npc_name),
+        ("GetNpcParam", cb_get_npc_param),
+        ("NPCINFO_GetSeries", cb_npcinfo_get_series),
+        ("ITEM_DropRateItem", cb_item_drop_rate_item),
         ("PushString", cb_push_string),
         ("AppendString", cb_append_string),
         ("ReplaceString", cb_replace_string),
