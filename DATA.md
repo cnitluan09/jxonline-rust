@@ -590,3 +590,25 @@ python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
 - Test với dữ liệu cần cả bộ UI của `huynq55-v3/jxonline-data`, gồm layout
   VLOFFLINE và hình `spr/ui3/vltk_vi/`. Bản giải nén SHXT cũ thiếu các file này
   sẽ làm các test cửa hàng/túi/Kỳ Trân Các có sẵn trên main thất bại.
+
+---
+
+## Đồng bộ động luyện công Hoàng Hà và Dược Vương Cốc (#365)
+
+Phạm vi: 12 map luyện công `123` (Lão Hổ động, 75), `124` (Cán Viên động, 95),
+`142-144` (Dược Vương động tầng 2–4, 75/85/95), `146-152` (Tuyết Báo động tầng
+2–8, 35/55/65/75/85/85/95). Không mở Lưu Tiên động `125-130` (`#283`).
+
+```sh
+python scripts/sync_huanghe_yaowang_maps.py --check
+python scripts/sync_huanghe_yaowang_maps.py <SHXT 2006> <server 6.0>
+python -m unittest scripts/test_sync_huanghe_yaowang_maps.py
+cargo test -p gameserver huanghe_yaowang_map_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` từ client SHXT
+  2006 (`data/client/`). Các file `_Region_S.dat` và 93 script khu vực
+  (`script/西北北区/黄河源头/`: 44 file, `script/西北北区/药王谷/`: 49 file)
+  không có ở client nên lấy từ `data/server/` (bản 6.0).
+- **An toàn lối sang `125-130`:** `cb_new_world` kiểm tra map đã tải; khi `125`
+  chưa nạp, người chơi giữ nguyên ở map `122` và nhận thông báo chưa tải map.

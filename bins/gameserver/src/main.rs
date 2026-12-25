@@ -12,6 +12,8 @@ mod enchase;
 #[cfg(test)]
 mod gaibang_data_tests;
 #[cfg(test)]
+mod huanghe_yaowang_map_tests;
+#[cfg(test)]
 mod jail_tests;
 mod item;
 mod listen;
