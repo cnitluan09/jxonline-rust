@@ -213,7 +213,6 @@ pub(super) fn apply_npc_death_rewards(
             role.stats.level
         ));
     }
-    datau_on_kill(role, out);
     // Verified against `jx_linux_y::KNpc::DeathPunish` (`0x08098140`):
     // loop `m_CurrentTreasure` times; each iteration rolls money OR item.
     if ev.has_drops && ev.treasure > 0 {
@@ -1087,6 +1086,166 @@ pub(super) fn spawn_skill_missiles_delayed(
     drop(missiles);
     for line in &announce {
         push_to_world_others(world, "", world_id, line);
+    }
+    // `KSkill::CastMissles` (`0x081039e0`) calls `KSkill::OnStartEvent` (`0x08107780`) right
+    // after spawning the parent missiles, passing the same launcher and target parameters.
+    if event_depth < 2 {
+        if let Some((esid, elv)) = sdef.start_event_skill_for(skill_lv) {
+            if let Some(esdef) = world.player_tables.skill_def(esid) {
+                let resolved = {
+                    let root = world.root.lock().expect("root");
+                    esdef.resolved_at_level(&root, elv)
+                };
+                let eseed = seed ^ ((esid as u64) << 16) ^ 0x51A7;
+                let child_eval = {
+                    let accounts = world.accounts.lock().expect("accounts");
+                    accounts.get(acct).and_then(|a| a.role.as_ref()).and_then(|role| {
+                        if role.world != world_id {
+                            return None;
+                        }
+                        let base_dmg = damage_roll(
+                            role.stats.damage_min(),
+                            role.stats.damage_max(),
+                            eseed ^ 0xA55A,
+                        );
+                        let root = world.root.lock().expect("root");
+                        let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
+                        let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                            &root,
+                            Some(&world.player_tables),
+                            &boosted,
+                            Some(&resolved),
+                            esid,
+                            base_dmg,
+                            elv,
+                            role.stats.energy,
+                            Some(role.stats.equipped_weapon_code()),
+                            eseed ^ 0x5A5A,
+                        );
+                        role.stats.snapshot_equip_elem_damage(&mut dmg);
+                        let ar = role.stats.attack_rating_with(dmg.ar_pct);
+                        Some((dmg, ar))
+                    })
+                };
+                if let Some((cdmg, car)) = child_eval {
+                    spawn_skill_missiles(
+                        world,
+                        acct,
+                        world_id,
+                        esid,
+                        launcher_x,
+                        launcher_y,
+                        origin_x,
+                        origin_y,
+                        aim_x,
+                        aim_y,
+                        target_npc_id,
+                        elv,
+                        &resolved,
+                        car,
+                        eseed,
+                        resolved.is_use_ar,
+                        cdmg.phys_dmg,
+                        cdmg.elem_dmg,
+                        cdmg.elem,
+                        &cdmg,
+                        prev_temps,
+                        event_depth + 1,
+                        now,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Scheduled targeted NPC skill cast released at `IsReachFrame(60)` (`KNpc::OnSkill` `0x0809bdb0`),
+/// re-reading the caster's and target's live positions at release time instead of frame 0.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSkillCast {
+    pub acct: String,
+    pub world_id: i32,
+    pub skill_id: u16,
+    pub skill_lv: i32,
+    pub resolved: crate::player::SkillDef,
+    pub target_npc_id: u32,
+    pub aim_x: i32,
+    pub aim_y: i32,
+    pub player_ar: i32,
+    pub seed: u64,
+    pub uses_ar: bool,
+    pub phys_base: i32,
+    pub elem_base: i32,
+    pub elem: Option<crate::player::SkillElement>,
+    pub eval_dmg: crate::player::EvaluatedSkillDamage,
+    pub prev_temps: [i32; 3],
+    pub fire_tick: u64,
+}
+
+/// Fires any due `PendingSkillCast` using the caster's and target's **live** positions
+/// at `IsReachFrame(60)`, matching `KNpc::OnSkill` (`0x0809bdb0`).
+pub(super) fn tick_pending_casts(world: &World, now: u64) {
+    let due: Vec<PendingSkillCast> = {
+        let mut guard = world.pending_casts.lock().expect("pending_casts");
+        if guard.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut keep = Vec::new();
+        for c in guard.drain(..) {
+            if now >= c.fire_tick {
+                ready.push(c);
+            } else {
+                keep.push(c);
+            }
+        }
+        *guard = keep;
+        ready
+    };
+
+    for c in due {
+        let caster_pos = {
+            let accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get(&c.acct).and_then(|a| a.role.as_ref()) else {
+                continue;
+            };
+            if role.stats.is_dead() || role.world != c.world_id {
+                continue;
+            }
+            (role.x, role.y)
+        };
+        let (tx, ty) = {
+            let npcs = world.npcs.lock().expect("npcs");
+            npcs.iter()
+                .find(|n| n.id == c.target_npc_id && n.world == c.world_id && !n.state.is_dead())
+                .map(|n| (n.x, n.y))
+                .unwrap_or((c.aim_x, c.aim_y))
+        };
+        spawn_skill_missiles(
+            world,
+            &c.acct,
+            c.world_id,
+            c.skill_id,
+            caster_pos.0,
+            caster_pos.1,
+            caster_pos.0,
+            caster_pos.1,
+            tx,
+            ty,
+            Some(c.target_npc_id),
+            c.skill_lv,
+            &c.resolved,
+            c.player_ar,
+            c.seed,
+            c.uses_ar,
+            c.phys_base,
+            c.elem_base,
+            c.elem,
+            &c.eval_dmg,
+            c.prev_temps,
+            0,
+            now,
+        );
     }
 }
 
