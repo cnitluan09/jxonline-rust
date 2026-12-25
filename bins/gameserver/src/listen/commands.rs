@@ -931,6 +931,75 @@ pub(super) fn run_mission_script_hook(
     }
 }
 
+fn resolve_mission_acct(world: &World, player_id: u32, fallback_acct: &str) -> String {
+    if player_id == 0 {
+        return fallback_acct.to_string();
+    }
+    let accounts = world.accounts.lock().expect("accounts");
+    if let Some((acct, _)) = accounts
+        .iter()
+        .find(|(acct, _)| crate::team::fnv1a(acct) == player_id)
+    {
+        return acct.clone();
+    }
+    fallback_acct.to_string()
+}
+
+pub(super) fn run_mission_player_hook(
+    world: &World,
+    world_id: i32,
+    script: &str,
+    func: &str,
+    target_acct: &str,
+    _player_id: u32,
+    arg: i64,
+    now: u64,
+    depth: u8,
+) {
+    if depth >= 3 || script.is_empty() || target_acct.is_empty() {
+        return;
+    }
+    let Some(mut pv) = ({
+        let accounts = world.accounts.lock().expect("accounts");
+        accounts
+            .get(target_acct)
+            .and_then(|a| a.role.as_ref())
+            .map(|role| ScriptPlayerView {
+                name: role.name.clone(),
+                team: Default::default(),
+                world: world_id,
+                x: role.x,
+                y: role.y,
+                stats: role.stats.clone(),
+            })
+    }) else {
+        return;
+    };
+    let world_snap = build_lua_world_snapshot(world, target_acct);
+    let outcome = {
+        let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
+        let root = world.root.lock().expect("root");
+        crate::lua_vm::run_script_with_arg(
+            &root,
+            &world.player_tables,
+            &world.loaded_worlds,
+            script,
+            func,
+            arg,
+            &mut pv,
+        )
+    };
+    if let Ok(out) = outcome {
+        {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(role) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
+                role.stats = pv.stats;
+            }
+        }
+        apply_mission_and_npc_ops_depth(world, target_acct, &out, now, depth + 1);
+    }
+}
+
 pub(super) fn apply_mission_and_npc_ops_depth(
     world: &World,
     acct_name: &str,
@@ -943,6 +1012,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     }
 
     if !outcome.mission_ops.is_empty() {
+        let mut player_hooks: Vec<(i32, String, &'static str, String, u32, i64)> = Vec::new();
         let mut msgs: Vec<(String, String)> = Vec::new();
         let mut close_after_hook: Vec<(i32, u32)> = Vec::new();
         let mut hooks: Vec<(i32, String, &'static str, Option<(i32, u32)>)> = Vec::new();
@@ -1031,12 +1101,14 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     crate::lua_vm::MissionOp::AddPlayer {
                         world_id,
                         mission_id,
+                        player_id,
                         group,
                     } => {
-                        if !acct_name.is_empty() {
+                        let target = resolve_mission_acct(world, *player_id, acct_name);
+                        if !target.is_empty() {
                             if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
                                 m.add_member(
-                                    crate::mission::ParticipantId::Player(acct_name.to_string()),
+                                    crate::mission::ParticipantId::Player(target),
                                     *group,
                                     now,
                                 );
@@ -1046,12 +1118,49 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     crate::lua_vm::MissionOp::DelPlayer {
                         world_id,
                         mission_id,
+                        player_id,
                         group: _,
                     } => {
-                        if !acct_name.is_empty() {
-                            if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
-                                m.remove_member(&crate::mission::ParticipantId::Player(
-                                    acct_name.to_string(),
+                        let target = resolve_mission_acct(world, *player_id, acct_name);
+                        if !target.is_empty() {
+                            let removed = mgr
+                                .get_mut(*world_id, *mission_id)
+                                .map(|m| {
+                                    m.remove_member(&crate::mission::ParticipantId::Player(
+                                        target.clone(),
+                                    ))
+                                })
+                                .unwrap_or(false);
+                            if removed {
+                                if let Some(script) = mgr.mission_scripts.get(mission_id).cloned() {
+                                    player_hooks.push((
+                                        *world_id,
+                                        script,
+                                        "OnLeave",
+                                        target,
+                                        *player_id,
+                                        *player_id as i64,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    crate::lua_vm::MissionOp::Join {
+                        world_id,
+                        mission_id,
+                        player_id,
+                        group,
+                    } => {
+                        let target = resolve_mission_acct(world, *player_id, acct_name);
+                        if !target.is_empty() {
+                            if let Some(script) = mgr.mission_scripts.get(mission_id).cloned() {
+                                player_hooks.push((
+                                    *world_id,
+                                    script,
+                                    "JoinMission",
+                                    target,
+                                    *player_id,
+                                    *group as i64,
                                 ));
                             }
                         }
@@ -1086,10 +1195,12 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     crate::lua_vm::MissionOp::MsgPlayer {
                         world_id: _,
                         mission_id: _,
+                        player_id,
                         msg,
                     } => {
-                        if !acct_name.is_empty() {
-                            msgs.push((acct_name.to_string(), format!("msg {msg}\n")));
+                        let target = resolve_mission_acct(world, *player_id, acct_name);
+                        if !target.is_empty() {
+                            msgs.push((target, format!("msg {msg}\n")));
                         }
                     }
                 }
@@ -1106,6 +1217,9 @@ pub(super) fn apply_mission_and_npc_ops_depth(
             if let Some((cw, cm)) = close_key {
                 world.missions.lock().expect("missions").close(cw, cm);
             }
+        }
+        for (wid, script, func, target_acct, pid, arg) in player_hooks {
+            run_mission_player_hook(world, wid, &script, func, &target_acct, pid, arg, now, depth);
         }
     }
 

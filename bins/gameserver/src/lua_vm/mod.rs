@@ -999,11 +999,12 @@ pub enum MissionOp {
     StopTimer { world_id: i32, mission_id: u32, timer_id: u32 },
     SetV { world_id: i32, mission_id: u32, idx: usize, val: i32 },
     SetS { world_id: i32, mission_id: u32, idx: i32, val: String },
-    AddPlayer { world_id: i32, mission_id: u32, group: u8 },
-    DelPlayer { world_id: i32, mission_id: u32, group: u8 },
+    AddPlayer { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
+    DelPlayer { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
+    Join { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
     MsgAll { world_id: i32, mission_id: u32, msg: String },
     MsgGroup { world_id: i32, mission_id: u32, group: u8, msg: String },
-    MsgPlayer { world_id: i32, mission_id: u32, msg: String },
+    MsgPlayer { world_id: i32, mission_id: u32, player_id: u32, msg: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1205,6 +1206,21 @@ impl<'a> ScriptCtx<'a> {
     pub(super) unsafe fn cur_world(&self, l: *mut c_void) -> i32 {
         self.cur_player(l).unwrap_or_else(|| self.caller_view()).world
     }
+
+    /// `GetSubWorldIndex` (`0x0811d050`): reads Lua global `SubWorld` if set to a
+    /// positive integer; otherwise falls back to the active player's world.
+    pub(super) unsafe fn cur_mission_world(&self, l: *mut c_void) -> i32 {
+        let lib = self.lib;
+        let ty = (lib.getglobal)(l, c"SubWorld".as_ptr());
+        let mut isnum = 0;
+        let val = (lib.tointegerx)(l, -1, &mut isnum) as i32;
+        (lib.settop)(l, -2);
+        if ty != 0 && isnum != 0 && val > 0 {
+            val
+        } else {
+            self.cur_world(l)
+        }
+    }
 }
 
 unsafe fn get_ctx<'a>(l: *mut c_void) -> Option<&'a mut ScriptCtx<'a>> {
@@ -1383,6 +1399,8 @@ fn register_jx_api(st: &LuaState) {
         ("DelMSPlayer", cb_del_ms_player),
         ("GetMSPlayerCount", cb_get_ms_player_count),
         ("GetNextPlayer", cb_get_next_player),
+        ("JoinMission", cb_join_mission),
+        ("GetMSIdxGroup", cb_get_ms_idx_group),
         ("PIdx2MSDIdx", cb_pidx2msdidx),
         ("MSDIdx2PIdx", cb_msdidx2pidx),
         ("Msg2MSAll", cb_msg2ms_all),

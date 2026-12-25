@@ -1530,3 +1530,19 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global `"PlayerIndex"`: nếu `nil`, không phải số, hoặc ngoài `1..=1199` trả `-1`. Kiểm tra `Player[idx].m_nIndex` (offset `+0x20404`): phải thỏa `0 <= m_nIndex < MAX_NPC` (`[0x82bb4a8]`), ngược lại trả `-1` (người đã thoát có `m_nIndex` không hợp lệ). | `lua_vm/mod.rs` (`ScriptCtx::current_player_id`) |
 | `LuaGetTeamMemberId` (`GetTeamMember`) | `0x08127510` | Gọi `GetPlayerIndex(L)` để lấy đội của người chơi hiện tại, trả `nCaptain` (slot `1`) hoặc thành viên thứ `n` (`2..=8`), nếu không hợp lệ đẩy `-1.0`. | `lua_vm/api/player.rs` (`cb_get_team_member` trả `fnv1a(acct)` khớp `PlayerIndex`) |
 | Callback khi `GetPlayerIndex(L) <= 0` | `0x0813aaf0`, `0x08127fb0`, `0x081246c0`, `0x08129140`, `0x081290d0`, `0x08128780`, `0x08124d50`, `0x08124430`, `0x08127460` | Không báo lỗi Lua và không tác động lên người chơi khác: `GetTask`/`GetName` đẩy `nil`; `GetLevel` trả `0` giá trị (`nil`); `GetCash`/`Pay`/`GetTeamSize` đẩy `0`; `SetTask`/`Earn`/`Msg2Player`/`Say`/`Talk` bỏ qua (no-op, trả `0`). | `lua_vm/api/*.rs` (`cur_player` / `cur_slot_mut`), `listen/commands.rs` (`run_role_script_arg`, `apply_other_script_players_locked`, `deliver_other_script_players`) |
+
+---
+
+## Phần 25 - Hàm Lua mission: `SubWorld`, nhắm đúng người chơi, đọc lại ngay và `OnLeave` (`#368`)
+
+Đối chiếu địa chỉ từ `re/dump/lua_functions.txt`:
+
+| Hàm Lua | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `GetSubWorldIndex` | `0x0811d050` | Đọc global `SubWorld` làm map mục tiêu của mission | `ScriptCtx::cur_mission_world(l)` (`lua_vm/mod.rs`), rơi về `cur_world(l)` nếu `SubWorld` nil |
+| `AddMSPlayer` | `0x08147bd0` | Nhận `(mission, group)` hoặc `(mission, player_id, group)` | `cb_add_ms_player` (`lua_vm/api/mission.rs`), cập nhật snapshot ngay để đọc lại trong cùng lần chạy |
+| `DelMSPlayer` | `0x08147790` | Nhận `(mission, group)` hoặc `(mission, player_id, group)`; gọi `OnLeave` trong script mission | `cb_del_ms_player`, `MissionOp::DelPlayer` -> `run_mission_player_hook(..., "OnLeave", ...)` |
+| `Msg2MSPlayer` | `0x08146ac0` | Nhận `(mission, msg[, player_id])` | `cb_msg2ms_player`, `MissionOp::MsgPlayer { player_id, .. }` |
+| `JoinMission` | `0x08146190` | Gọi hàm `JoinMission` trong script mission cho người chơi hiện tại | `cb_join_mission`, `MissionOp::Join` -> `run_mission_player_hook(..., "JoinMission", ...)` |
+| `GetMSIdxGroup` | `0x08145f10` | Trả về nhóm của thành viên theo `MSDIdx` (`0` nếu không có) | `cb_get_ms_idx_group` |
+
