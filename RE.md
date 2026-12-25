@@ -1529,3 +1529,16 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `KPlayerPK::SetNormalPKState` | `0x080dad60` | Chỉ cho phép đổi chế độ PK khi `bForce != 0` hoặc `m_bForbidClientChangePKFlag == 0`. | `bins/gameserver/src/listen/commands.rs` (`"pk"`) |
 | `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Bật/tắt quyền tạo/mời tổ đội của người chơi trong chiến trường. | `PlayerStats::allow_create_team`, `cb_set_create_team`, `bins/gameserver/src/team/glue.rs` (`"team_invite"`) |
 | `KNpc::DeathPunish` | `0x08098140` | Bỏ qua phạt EXP, tiền và rơi đồ khi người chơi có cờ `death_punish == false`. | `bins/gameserver/src/pk.rs`, `bins/gameserver/src/combat.rs` |
+
+---
+
+## Lua API Mission và NPC cho Tống Kim cổ điển (`#526`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaGetPlayerMissionGroup` (`GetMSIdxGroup`) | `0x08145f10` | Trả về `group` của thành viên tại vị trí 1-based `msd_idx` trong mission (hoặc `0` nếu không có). | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_get_ms_idx_group`) |
+| `LuaGetMissionPlayerParam` (`GetPMParam`) | `0x08148380` | Đọc `param1` / `param2` của thành viên tại `msd_idx` trong mission. | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_get_pm_param`), `MissionSnapshot::member_params` |
+| `LuaSetMissionPlayerParam` (`SetPMParam`) | `0x081486b0` | Ghi `param1` / `param2` của thành viên tại `msd_idx` trong mission. | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_set_pm_param`), `MissionOp::SetParam`, `Mission::set_param` |
+| `LuaHideNpc` (`HideNpc`) | `0x0811d400` | Ẩn NPC trùng tên trong subworld hiện tại trong `frames` khung (hoặc hiện lại nếu `0`). | `bins/gameserver/src/lua_vm/api/world.rs` (`cb_hide_npc`), `NpcOp::Hide` |
+| `LuaNpcIndexToPlayerIndex` (`NpcIdx2PIdx`) | `0x08138fb0` | Chuyển chỉ số NPC của người chơi sang player index/ID (`> 0`). | `bins/gameserver/src/lua_vm/api/world.rs` (`cb_npc_idx2pidx`) |
+| `LuaAddLeadExp` (`AddLeadExp`) | `0x08123270` | Cộng kinh nghiệm thống lĩnh cho người chơi hiện tại. | `bins/gameserver/src/lua_vm/api/player.rs` (`cb_add_lead_exp`) |
