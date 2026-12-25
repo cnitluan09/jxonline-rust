@@ -2100,6 +2100,9 @@ pub struct DeathRevPos {
     pub mps: Option<(i32, i32)>,
 }
 
+/// Max byte length of `KPlayer::m_szMateName` (`strncpy(..., 32)` + NUL at `+0xaf`).
+pub const MAX_MATE_NAME_BYTES: usize = 31;
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -2189,6 +2192,8 @@ pub struct CharacterStats {
     pub timer_rest_frames: u64,
     /// `SetLogoutRV(flag)`: whether disconnecting should send player back to revive point.
     pub logout_rv: bool,
+    /// Spouse character name (`KPlayer::m_szMateName`, max 31 bytes).
+    pub mate_name: String,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
 }
@@ -2403,6 +2408,7 @@ impl CharacterStats {
             timer_task_id: 0,
             timer_rest_frames: 0,
             logout_rv: false,
+            mate_name: String::new(),
             death_script: String::new(),
         }
     }
@@ -2417,6 +2423,15 @@ impl CharacterStats {
             None => -1,
             Some(w) => (w.detail as i32) * 100 + (w.particular as i32),
         }
+    }
+
+    pub fn set_mate_name(&mut self, name: &str) {
+        let mut end = name.len().min(MAX_MATE_NAME_BYTES);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.mate_name.clear();
+        self.mate_name.push_str(&name[..end]);
     }
 
     pub fn is_dead(&self) -> bool {
@@ -8878,5 +8893,25 @@ mod tests {
         assert_eq!(st.equip_from_store_box(9001, None, &tables), Err("req_vit"));
         assert_eq!(st.store_box.len(), 1);
         assert!(st.equipped[2].is_none());
+    }
+
+    #[test]
+    fn set_mate_name_truncates_safely_to_31_bytes_362() {
+        let root = DataRoot::open(std::env::temp_dir()).unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut st = CharacterStats::new_wood(&tables);
+        st.set_mate_name("abcdefghij1234567890ABCDEFGHIJ12345");
+        assert_eq!(st.mate_name.len(), 31);
+        assert_eq!(st.mate_name, "abcdefghij1234567890ABCDEFGHIJ1");
+
+        // Multi-byte UTF-8 never splits mid-codepoint.
+        let vn = "NguyễnThịThuýKiềuVũTrangHoà";
+        assert!(vn.len() > MAX_MATE_NAME_BYTES);
+        st.set_mate_name(vn);
+        assert!(st.mate_name.len() <= MAX_MATE_NAME_BYTES);
+        assert!(vn.starts_with(&st.mate_name));
+
+        st.set_mate_name("");
+        assert_eq!(st.mate_name, "");
     }
 }

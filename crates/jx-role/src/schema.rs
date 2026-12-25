@@ -265,6 +265,9 @@ pub struct RoleData {
     /// Goddess sets it when it starts.
     #[serde(default)]
     pub world_stat: i32,
+    /// Spouse character name (`KPlayer::m_szMateName`, max 31 bytes).
+    #[serde(default)]
+    pub mate_name: String,
     pub saved_at_unix: u64,
 }
 
@@ -426,6 +429,7 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         timer_task_id: 0,
         timer_rest_frames: 0,
         world_stat: 0,
+        mate_name: String::new(),
         saved_at_unix: 0,
     }
 }

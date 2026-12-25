@@ -206,6 +206,7 @@ impl ScenarioWorld {
             pending_melee: Default::default(),
             pending_casts: Default::default(),
             laid_traps: Default::default(),
+            pending_dismiss_mates: Default::default(),
             traps: Default::default(),
             trap_scripts: Default::default(),
             safe_zones: Default::default(),

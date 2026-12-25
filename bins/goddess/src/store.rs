@@ -628,6 +628,7 @@ mod tests {
             timer_task_id: 0,
             timer_rest_frames: 0,
             world_stat: 0,
+            mate_name: String::new(),
             saved_at_unix: 0,
         }
     }
