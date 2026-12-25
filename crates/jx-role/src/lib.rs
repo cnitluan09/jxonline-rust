@@ -36,6 +36,9 @@ mod tests {
             req_sex: None,
             req_str: 0,
             req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
             req_faction: None,
             quality: 1,
             price: 400,
@@ -94,6 +97,7 @@ mod tests {
             attr_points: 5,
             skill_points: 1,
             faction: "唐门".into(),
+            last_faction: 2,
             camp: 3,
             cur_camp: 3,
             rank: 0,
@@ -123,6 +127,9 @@ mod tests {
                 req_sex: None,
                 req_str: 0,
                 req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
                 req_faction: None,
                 quality: 0,
                 price: 50,
@@ -270,6 +277,20 @@ mod tests {
         assert_eq!(legacy.tasks.get(&33).copied(), Some(10));
         let reencoded = serde_json::to_value(&legacy).unwrap();
         assert!(reencoded.get("task_temps").is_none(), "re-saved legacy RoleData must drop task_temps");
+    }
+
+    #[test]
+    fn last_faction_round_trips_and_defaults_to_minus_one_for_legacy_json() {
+        let mut role = sample_role();
+        role.faction.clear();
+        role.last_faction = 2;
+        let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
+        assert_eq!(back.last_faction, 2);
+
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("last_faction");
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.last_faction, -1);
     }
 
     #[test]

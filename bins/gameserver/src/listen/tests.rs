@@ -443,6 +443,9 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         req_sex: None,
         req_str: 0,
         req_dex: 0,
+        req_vit: 0,
+        req_eng: 0,
+        req_series: None,
         req_faction: None,
         quality: 1,
         price: 100,
@@ -535,6 +538,9 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         req_sex: None,
         req_str: 0,
         req_dex: 0,
+        req_vit: 0,
+        req_eng: 0,
+        req_series: None,
         req_faction: None,
         quality: 0,
         price: 10000,
@@ -3785,7 +3791,7 @@ fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
         assert_eq!(eval.phys_dmg, expected, "skill {id}");
         let mut npc = crate::aura::tests::make_test_npc(1, 53, 1, 1, 10_000);
         assert_eq!(
-            compute_npc_hit_damage(&mut npc, 1, "atk", 1, &attacker.stats, &eval, eval.phys_dmg, eval.elem_dmg, eval.elem, 7),
+            compute_npc_hit_damage(&mut npc, 1, "atk", 1, &attacker.stats, &eval, eval.phys_dmg, eval.elem_dmg, eval.elem, 7).dmg,
             expected,
         );
         defender.stats.life = defender.stats.life_max;
@@ -4267,6 +4273,8 @@ fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
         role.stats.faction = "天王帮".into();
         role.stats.level = 50;
         role.stats.fight_state = 1;
+        role.stats.life_max = 500;
+        role.stats.life = 500;
         role.stats.mana_max = 500;
         role.stats.mana = 500;
         role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
@@ -4276,22 +4284,25 @@ fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
         npcs.push(test_npc(53, 9040, FLY_ORIGIN.0 + 200, FLY_ORIGIN.1, "Target40"));
     }
 
-    // `jump ... 40` must be rejected and must NOT move the player or spend mana.
+    // `jump ... 40` must be rejected and must NOT move the player or spend HP/mana.
     let jump_resp = run_cmd(&world, &format!("jump {} {} 40", FLY_ORIGIN.0 + 200, FLY_ORIGIN.1));
     assert!(jump_resp.contains("fail invalid_skill"), "jump_resp={jump_resp}");
     {
         let accounts = world.accounts.lock().unwrap();
         let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
         assert_eq!((role.x, role.y), FLY_ORIGIN);
+        assert_eq!(role.stats.life, 500);
         assert_eq!(role.stats.mana, 500);
     }
 
-    // Single `attack` with skill 40 moves toward the target and deducts mana ONCE (10 at lv 1).
+    // Single `attack` with skill 40 moves toward the target and deducts cost ONCE.
+    // In SHXT skills.txt, skill 40 has `SkillCostType = 2` (HP), cost 10 at lv 1 (#248).
     let atk_resp = run_cmd(&world, "attack 9040 40");
     assert!(atk_resp.contains("ok attack 9040"), "atk_resp={atk_resp}");
     let accounts = world.accounts.lock().unwrap();
     let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
-    assert_eq!(role.stats.mana, 490, "skill 40 must deduct mana only once (10 at lv 1)");
+    assert_eq!(role.stats.life, 490, "skill 40 must deduct HP cost only once (10 at lv 1)");
+    assert_eq!(role.stats.mana, 500, "skill 40 costs HP (type 2), not mana");
     assert!(role.x > FLY_ORIGIN.0, "skill 40 must rush player toward target, x={}", role.x);
     assert!(role.x <= FLY_ORIGIN.0 + 200, "skill 40 must not overshoot target");
 }
@@ -4480,6 +4491,202 @@ end
     let loaded = Role::from_role_data(&legacy, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
     assert_eq!(loaded.stats.rev_pos, (1, 5));
     assert!(loaded.stats.death_rev_pos.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut acct = Some("acc".to_string());
+
+    // Open a shop containing medicine 638 (goods.txt price 3000, potion.txt price != 3000).
+    let shop_with_638 = world
+        .item_catalog
+        .shops
+        .iter()
+        .find(|(_, goods)| goods.contains(&638))
+        .map(|(&id, _)| id)
+        .expect("a shop selling good 638");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.cash = 100_000;
+        role.stats.set_fight_state(0);
+        role.open_shop_id = shop_with_638;
+        role.open_shop_at = Some((role.world, role.x, role.y));
+        role.open_ktc = false;
+    }
+
+    // 1) Non-allowlist legacy keys must be rejected without charging.
+    for key in [
+        "pot_0_1", "hp_pot", "mp_pot", "full_pot", "horse", "weapon", "armor", "boot", "belt",
+        "ring",
+    ] {
+        let reply = command(&format!("buy {key}"), &mut acct, 1, &world);
+        assert!(reply.contains("ok buy fail"), "key={key} reply={reply}");
+        assert_eq!(
+            world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.cash,
+            100_000,
+            "key={key} must not charge"
+        );
+    }
+
+    // 2) Medicine good_638 must charge goods.txt price (3000), not potion.txt price (2000).
+    let reply = command("buy good_638", &mut acct, 1, &world);
+    assert!(reply.contains("ok buy good_638"), "reply={reply}");
+    assert_eq!(
+        world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.cash,
+        97_000,
+        "good_638 must cost 3000 silver from goods.txt"
+    );
+
+    // 3) Item whose shop price differs from its item table base price keeps its base price for resale.
+    let (diff_gid, expected_shop_price, expected_base_price) = world
+        .item_catalog
+        .shops
+        .iter()
+        .flat_map(|(_, goods)| goods.iter().copied())
+        .find_map(|gid| {
+            let (it, shop_price) = world.item_catalog.make_good_instance(gid, 999_001)?;
+            (shop_price != it.price && it.price > 0).then_some((gid, shop_price, it.price))
+        })
+        .expect("a shop good whose goods.txt price differs from item table price");
+    let (it, buy_price) = world
+        .item_catalog
+        .make_good_instance(diff_gid, 999_002)
+        .expect("instantiate diff good");
+    assert_eq!(buy_price, expected_shop_price);
+    assert_eq!(it.price, expected_base_price);
+    assert_eq!(it.sell_price(), (expected_base_price / 4).max(1));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn set_faction_updates_camp_and_persists_last_faction_277() {
+    let dir = std::env::temp_dir().join(format!("jx-faction-277-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let script = r"\script\test_faction_277.lua";
+    std::fs::write(
+        dir.join("script/test_faction_277.lua"),
+        r#"
+function step_join_tangmen()
+    assert(GetLastFactionNumber() == -1)
+    assert(SetFaction("tangmen") == 1)
+    assert(GetFaction() == "tangmen")
+    assert(GetLastFactionNumber() == 2)
+    assert(GetCamp() == 3)
+end
+function step_leave()
+    assert(SetFaction("") == 1)
+    assert(GetFaction() == "")
+    assert(GetLastFactionNumber() == 2)
+    assert(GetCamp() == 4)
+end
+function step_rejoin_wudu()
+    assert(SetFaction("wudu") == 1)
+    assert(GetFaction() == "wudu")
+    assert(GetLastFactionNumber() == 3)
+    assert(GetCamp() == 2)
+end
+function step_fail_mismatch()
+    assert(SetFaction("shaolin") == 0)
+    assert(GetFaction() == "")
+    assert(GetLastFactionNumber() == 3)
+    assert(GetCamp() == 4)
+end
+function step_set_last_only()
+    SetLastFactionNumber(9)
+    assert(GetFaction() == "")
+    assert(GetLastFactionNumber() == 9)
+    assert(GetCamp() == 4)
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("temp root");
+    let world = World {
+        accounts: Default::default(),
+        admin_card_accounts: Default::default(),
+        spawn_world: 53,
+        spawn_x: 0,
+        spawn_y: 0,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: Default::default(),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        default_revive: Default::default(),
+        npcs: Default::default(),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+
+    let acct = "fac277";
+    assert!(enter_role(&world, acct, "FacTester", 1).starts_with("ok "));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+        role.stats.series = 1; // wood: allowed tangmen (2) and wudu (3)
+    }
+    let apply_lua = |func: &str| {
+        let (_out, snap) = run_role_script_arg(&world, acct, script, func, 0).expect(func);
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut(acct).unwrap().role.as_mut().unwrap().stats = snap.stats;
+    };
+
+    apply_lua("step_join_tangmen");
+    apply_lua("step_leave");
+    apply_lua("step_rejoin_wudu");
+    apply_lua("step_fail_mismatch");
+    apply_lua("step_set_last_only");
+
+    // Save and reload preserves last_faction after leaving faction.
+    let saved = {
+        let accounts = world.accounts.lock().unwrap();
+        accounts.get(acct).unwrap().role.as_ref().unwrap().to_role_data(acct)
+    };
+    let json = serde_json::to_value(&saved).unwrap();
+    let reloaded_data: jx_role::RoleData = serde_json::from_value(json.clone()).unwrap();
+    let reloaded = Role::from_role_data(&reloaded_data, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(reloaded.stats.faction, "");
+    assert_eq!(reloaded.stats.last_faction, 9);
+    assert_eq!(reloaded.stats.camp, 4);
+
+    // Legacy JSON without last_faction defaults to -1.
+    let mut legacy_json = json;
+    legacy_json.as_object_mut().unwrap().remove("last_faction");
+    let legacy_data: jx_role::RoleData = serde_json::from_value(legacy_json).unwrap();
+    let legacy = Role::from_role_data(&legacy_data, &world.player_tables, &world.item_catalog, &world.obstacles, (53, 0, 0));
+    assert_eq!(legacy.stats.last_faction, -1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

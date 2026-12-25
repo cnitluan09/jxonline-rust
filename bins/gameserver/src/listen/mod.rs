@@ -341,6 +341,9 @@ fn item_to_data(it: &ItemInstance) -> ItemData {
         req_sex: it.req_sex,
         req_str: it.req_str,
         req_dex: it.req_dex,
+        req_vit: it.req_vit,
+        req_eng: it.req_eng,
+        req_series: it.req_series,
         req_faction: it.req_faction,
         quality: it.quality,
         price: it.price,
@@ -389,6 +392,9 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
         req_sex: d.req_sex,
         req_str: d.req_str,
         req_dex: d.req_dex,
+        req_vit: d.req_vit,
+        req_eng: d.req_eng,
+        req_series: d.req_series,
         req_faction: d.req_faction,
         quality: d.quality,
         price: d.price,
@@ -467,6 +473,7 @@ impl Role {
             attr_points: self.stats.attr_points,
             skill_points: self.stats.skill_points,
             faction: self.stats.faction.clone(),
+            last_faction: self.stats.last_faction,
             camp: self.stats.camp,
             // A party changes cur_camp only while it lasts; parties are not saved (spec R7).
             cur_camp: if self.team_id != 0 { self.stats.camp } else { self.stats.cur_camp },
@@ -559,6 +566,7 @@ impl Role {
         stats.attr_points = data.attr_points.max(0);
         stats.skill_points = data.skill_points.max(0);
         stats.faction = data.faction.clone();
+        stats.last_faction = data.last_faction;
         stats.camp = data.camp;
         stats.cur_camp = data.cur_camp;
         if stats.camp == 0 && !stats.faction.is_empty() {
@@ -1056,16 +1064,10 @@ pub fn serve(
             if now % 10 == 0 {
                 for acc in accounts.values_mut() {
                     if let Some(role) = acc.role.as_mut() {
+                        let prev = (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state);
                         role.stats.tick_update();
-                        role.stat_dirty = true;
-                    }
-                }
-            }
-            if now % 10 == 0 {
-                for acc in accounts.values_mut() {
-                    if let Some(role) = acc.role.as_mut() {
-                        let in_combat = now < role.last_combat_tick.saturating_add(54);
-                        if role.stats.tick_regen(in_combat) {
+                        let changed = role.stats.tick_regen(false);
+                        if changed || (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state) != prev {
                             role.stat_dirty = true;
                         }
                     }
@@ -1135,6 +1137,7 @@ pub fn serve(
                     }
                 }
             }
+            crate::trade::close_for_dead_players_locked(&world, &mut accounts, "dead");
             crate::pk::tick(&mut accounts, now);
             let mut sflag_pushes: Vec<(i32, String)> = Vec::new();
             for (acct_name, acc) in accounts.iter_mut() {

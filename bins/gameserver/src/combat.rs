@@ -467,11 +467,32 @@ impl CombatStatus {
             all_res_p: curse.all_res_p,
             def_add: curse.def_add,
             walk_speed_p: curse.walk_speed_p,
+            melee_return_p: curse.melee_return_p,
+            ar_pct: curse.ar_pct,
+            phys_dmg_p: curse.phys_dmg_p,
+            hit_recover_v: curse.hit_recover_v,
+            life_replenish_v: curse.life_replenish_v,
+            deadly_strike_p: curse.deadly_strike_p,
             cast_speed_v: curse.cast_speed_v,
             range_return_p: curse.range_return_p,
-            life_replenish_v: curse.life_replenish_v,
             mana_replenish_v: curse.mana_replenish_v,
         });
+    }
+
+    pub fn curse_melee_return_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.melee_return_p).sum()
+    }
+
+    pub fn curse_ar_pct(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.ar_pct).sum()
+    }
+
+    pub fn curse_phys_dmg_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.phys_dmg_p).sum()
+    }
+
+    pub fn curse_hit_recover_v(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.hit_recover_v).sum()
     }
 
     pub fn curse_cast_speed_v(&self, now: u64) -> i32 {
@@ -484,6 +505,10 @@ impl CombatStatus {
 
     pub fn curse_life_replenish_v(&self, now: u64) -> i32 {
         self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.life_replenish_v).sum()
+    }
+
+    pub fn curse_deadly_strike_p(&self, now: u64) -> i32 {
+        self.curses.iter().filter(|c| now < c.until_tick).map(|c| c.deadly_strike_p).sum()
     }
 
     pub fn curse_mana_replenish_v(&self, now: u64) -> i32 {
@@ -531,18 +556,15 @@ impl CombatStatus {
     }
 
     pub fn scale_poison_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.poison_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        apply_poison_or_stun_time_reduce(base_frames, self.poison_time_reduce_p(now)).max(1)
     }
 
     pub fn scale_freeze_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.freeze_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        apply_freeze_time_reduce(base_frames, self.freeze_time_reduce_p(now)).max(1)
     }
 
     pub fn scale_stun_time(&self, base_frames: u64, now: u64) -> u64 {
-        let reduce = self.stun_time_reduce_p(now).clamp(-300, 95);
-        ((base_frames as i128 * (100 - reduce as i128)) / 100).max(1) as u64
+        apply_poison_or_stun_time_reduce(base_frames, self.stun_time_reduce_p(now)).max(1)
     }
 
     pub fn curse_res_delta(&self, now: u64, elem: Option<crate::player::SkillElement>) -> i32 {
@@ -602,8 +624,9 @@ impl CombatStatus {
         } else {
             (dmg as u64, t2, iv)
         };
-        let scaled_t = self.scale_poison_time(raw_t, now);
-        let final_t = (scaled_t * (100 - extra_reduce_pct.clamp(0, 95)) as u64 / 100).max(1);
+        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat.
+        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
+        let final_t = apply_poison_or_stun_time_reduce(raw_t, total_reduce).max(1);
         self.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
         self.poison_ticks = final_t.div_ceil(final_c).clamp(1, 2000) as u16;
         self.poison_interval = final_c;
@@ -647,7 +670,8 @@ pub const MIN_RESIST_FLOOR: i32 = -150;
 
 /// Shared per-channel resistance mitigation used by both PvE (`NpcInstance`) and PvP (`Role`).
 ///
-/// Mirrors `KNpc::CalcDamage` (`0x0809e790`) + `KNpc::CalcCurRes` (`0x08090320`).
+/// Mirrors `KNpc::CalcDamage` (`0x0809e790`), `KNpc::CalcCurRes` (`0x08090320`), and
+/// `KNpc::ModifyAllMaxRes` (`0x08091b90`, SHXT scope: lowers all 5 max resists by `series_delta / 7`).
 #[inline]
 pub fn mitigate_channel(
     raw_dmg: i32,
@@ -657,9 +681,10 @@ pub fn mitigate_channel(
     min_res: i32,
     max_res: i32,
 ) -> i32 {
+    let eff_max = (max_res + series_delta / 7).min(MAX_RESIST_CAP);
     let mut res = base_res + curse_delta + series_delta;
-    if res > max_res {
-        res = ((res - max_res) * (MAX_RESIST_CAP - max_res)) / 400 + max_res;
+    if res > eff_max {
+        res = ((res - eff_max) * (MAX_RESIST_CAP - eff_max)) / 400 + eff_max;
     }
     let res = res.clamp(min_res, MAX_RESIST_CAP);
     ((raw_dmg.max(1) as i64 * (100 - res) as i64) / 100).max(1) as i32
@@ -688,8 +713,8 @@ pub fn apply_hit_element_effects(
 ) {
     // Cold slow: do not refresh while already slowed (`7hc7`, `0x08092810` / `0x080ae930`).
     if eval.slow_frames > 0 && now >= status.slow_until {
-        let scaled = status.scale_freeze_time(eval.slow_frames, now);
-        let t = apply_time_reduce(scaled, freeze_reduce_pct);
+        let total_freeze_reduce = status.freeze_time_reduce_p(now) + freeze_reduce_pct;
+        let t = apply_freeze_time_reduce(eval.slow_frames, total_freeze_reduce);
         if t > 0 {
             status.slow_until = now + t;
         }
@@ -726,16 +751,36 @@ pub fn apply_hit_element_effects(
     if now >= status.stun_until && eval.stun_frames > 0 {
         let stun_frames = roll_stun_frames(eval.stun_pct, eval.stun_frames, seed ^ 0x57A1);
         if stun_frames > 0 {
-            let scaled = status.scale_stun_time(stun_frames, now);
-            let t = apply_time_reduce(scaled, stun_reduce_pct);
-            status.stun_until = status.stun_until.max(now + t.max(1));
+            let total_stun_reduce = status.stun_time_reduce_p(now) + stun_reduce_pct;
+            let t = apply_poison_or_stun_time_reduce(stun_frames, total_stun_reduce);
+            if t > 0 {
+                status.stun_until = status.stun_until.max(now + t);
+            }
         }
     }
 }
 
+/// Cap for poison and stun time reduction in `KNpc::ReceiveDamage` (`0x080a1dd0`, `0x4b = 75%`):
+/// at `>= 75%`, duration is always `frames / 4`.
+pub const POISON_STUN_TIME_REDUCE_MAX: i32 = 75;
+
+/// `g_GlobalSetting.m_nFreezeTimeReduceMax` (`data/server/settings/gamesetting.ini:254`).
+pub const FREEZE_TIME_REDUCE_MAX: i32 = 77;
+
 #[inline]
-fn apply_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
-    frames * (100 - reduce_pct.clamp(0, 100)) as u64 / 100
+pub fn apply_poison_or_stun_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
+    if reduce_pct >= POISON_STUN_TIME_REDUCE_MAX {
+        frames / 4
+    } else {
+        let clamped = reduce_pct.max(-300);
+        ((frames as i128 * (100 - clamped as i128)) / 100).max(0) as u64
+    }
+}
+
+#[inline]
+pub fn apply_freeze_time_reduce(frames: u64, reduce_pct: i32) -> u64 {
+    let clamped = reduce_pct.clamp(-300, FREEZE_TIME_REDUCE_MAX);
+    ((frames as i128 * (100 - clamped as i128)) / 100).max(0) as u64
 }
 
 /// `defMAX_CALC_EXP_NUM` in `KNpcDeathCalcExp.h:13` (`0x24 / 0xc = 3` in `jx_linux_y`).
@@ -940,9 +985,14 @@ pub struct NpcCurseState {
     pub all_res_p: i32,
     pub def_add: i32,
     pub walk_speed_p: i32,
+    pub melee_return_p: i32,
+    pub ar_pct: i32,
+    pub phys_dmg_p: i32,
+    pub hit_recover_v: i32,
+    pub life_replenish_v: i32,
+    pub deadly_strike_p: i32,
     pub cast_speed_v: i32,
     pub range_return_p: i32,
-    pub life_replenish_v: i32,
     pub mana_replenish_v: i32,
 }
 
@@ -1325,12 +1375,15 @@ impl NpcInstance {
     }
 
     /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
-    /// resistance reduction (`seriesdamage_p`). Returns `(mitigated_phys, mitigated_elem)`.
-    pub fn apply_split_resist_channels(
+    /// resistance reduction (`seriesdamage_p`). When `elem_channels` is non-zero, each element
+    /// `[phys, cold, fire, light, poison]` is mitigated against its own resistance independently.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_split_resist_eval(
         &self,
         phys_dmg: i32,
         elem_dmg: i32,
         elem: Option<crate::player::SkillElement>,
+        elem_channels: [i32; 5],
         atk_series: i32,
         series_damage_p: i32,
     ) -> (i32, i32) {
@@ -1346,15 +1399,55 @@ impl NpcInstance {
         } else {
             0
         };
-        let m_elem = if elem_dmg > 0 {
-            match elem {
-                Some(_) => self.apply_resist_with_delta(elem_dmg, elem, series_delta),
-                None => self.apply_resist_with_delta(elem_dmg, None, series_delta),
+        let m_elem = if elem_channels.iter().any(|&v| v > 0) {
+            use crate::player::SkillElement;
+            let specs = [
+                (elem_channels[0], None),
+                (elem_channels[1], Some(SkillElement::Cold)),
+                (elem_channels[2], Some(SkillElement::Fire)),
+                (elem_channels[3], Some(SkillElement::Light)),
+                (elem_channels[4], Some(SkillElement::Poison)),
+            ];
+            let mut sum = 0i32;
+            for (raw, ch_elem) in specs {
+                if raw > 0 {
+                    sum += self.apply_resist_with_delta(raw, ch_elem, series_delta);
+                }
             }
+            sum
+        } else if elem_dmg > 0 {
+            self.apply_resist_with_delta(elem_dmg, elem, series_delta)
         } else {
             0
         };
         (m_phys, m_elem)
+    }
+
+    /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`) with the `nDoHurt` pre-gate from
+    /// `KNpc::ReceiveDamage` (`0x080a1dd0`) / `KNpc::CalcDamage` (`0x0809e790`).
+    /// Step 1: `g_Random(100) < do_hurt` (`do_hurt == 0` never staggers).
+    /// Step 2: `hit_recover < 100` and 50% stagger chance (`g_Random(100) > 49`).
+    pub fn try_do_hurt_with_chance(&mut self, now: u64, do_hurt: i32, seed: u64) -> bool {
+        if do_hurt <= 0 {
+            return false;
+        }
+        if do_hurt < 100 && rng_percent(seed ^ 0xD048_5552) >= do_hurt {
+            return false;
+        }
+        self.try_do_hurt(now, seed)
+    }
+
+    /// Mirrors `KNpc::ReceiveDamage` + `KNpc::CalcDamage` per channel with five-element counter
+    /// resistance reduction (`seriesdamage_p`). Returns `(mitigated_phys, mitigated_elem)`.
+    pub fn apply_split_resist_channels(
+        &self,
+        phys_dmg: i32,
+        elem_dmg: i32,
+        elem: Option<crate::player::SkillElement>,
+        atk_series: i32,
+        series_damage_p: i32,
+    ) -> (i32, i32) {
+        self.apply_split_resist_eval(phys_dmg, elem_dmg, elem, [0; 5], atk_series, series_damage_p)
     }
 
     /// Mirrors `KNpc::DoHurt` (`jx_linux_y` `0x08099270`, SHXT scope: strips post-SHXT
@@ -1754,6 +1847,38 @@ pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
     }
 }
 
+/// Element & crit/fatal metadata emitted alongside `hit` packets for floating damage styling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HitResult {
+    pub dmg: i32,
+    pub elem: &'static str,
+    pub crit: bool,
+    pub fatal: bool,
+}
+
+impl HitResult {
+    pub fn elem_token(elem: Option<crate::player::SkillElement>) -> &'static str {
+        match elem {
+            Some(crate::player::SkillElement::Fire) => "fire",
+            Some(crate::player::SkillElement::Cold) => "cold",
+            Some(crate::player::SkillElement::Light) => "light",
+            Some(crate::player::SkillElement::Poison) => "poison",
+            None => "phys",
+        }
+    }
+
+    pub fn tokens(&self) -> String {
+        let mut out = format!("elem={}", self.elem);
+        if self.crit {
+            out.push_str(" crit");
+        }
+        if self.fatal {
+            out.push_str(" fatal");
+        }
+        out
+    }
+}
+
 /// Mirrors `KNpc::ReceiveDamage` (`0x080a1dd0`, `FatallyStrike` at `0xe4`):
 /// returns extra HP damage equal to `(max(0, 100 - res_pct) * (target_life / 4)) / 100` on hit.
 pub fn apply_fatally_strike(target_life: i32, pct: i32, res_pct: i32, seed: u64) -> i32 {
@@ -1967,6 +2092,56 @@ pub struct NpcDeathEvent {
     pub damage_records: Vec<(String, i64)>,
 }
 
+/// Mirrors `KTeam::GetAroundTeammateNum` (`0x080e4ee0`):
+/// counts other members of the same party on the same map with `dx^2 + dy^2 <= 0xfffff` (`1_048_575`).
+pub fn around_teammate_count(
+    team_leaders: &HashMap<String, String>,
+    players_in_world: &[(String, i32, i32)],
+    acct: &str,
+    x: i32,
+    y: i32,
+) -> i32 {
+    let Some(my_leader) = team_leaders.get(acct) else {
+        return 0;
+    };
+    let mut count = 0;
+    for (other, ox, oy) in players_in_world {
+        if other == acct || team_leaders.get(other) != Some(my_leader) {
+            continue;
+        }
+        let dx = (*ox - x) as i64;
+        let dy = (*oy - y) as i64;
+        if dx * dx + dy * dy <= crate::player::AROUND_TEAMMATE_DIST_SQ {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn around_teammate_count_for_hit(
+    team_leaders: &HashMap<String, String>,
+    players_in_world: &[(String, i32, i32, i32)],
+    acct: &str,
+    x: i32,
+    y: i32,
+) -> i32 {
+    let Some(my_leader) = team_leaders.get(acct) else {
+        return 0;
+    };
+    let mut count = 0;
+    for (other, ox, oy, _camp) in players_in_world {
+        if other == acct || team_leaders.get(other) != Some(my_leader) {
+            continue;
+        }
+        let dx = (*ox - x) as i64;
+        let dy = (*oy - y) as i64;
+        if dx * dx + dy * dy <= crate::player::AROUND_TEAMMATE_DIST_SQ {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Resolves `acct` to its `KNpcDeathCalcExp` slot key using a precomputed `team_leaders` map.
 #[inline]
 pub fn party_key_from<'a>(team_leaders: &'a HashMap<String, String>, acct: &'a str) -> &'a str {
@@ -2016,6 +2191,45 @@ pub fn apply_npc_skill_hit_to_player(
     is_melee: bool,
     uses_ar: bool,
     seed: u64,
+) -> Option<NpcDeathEvent> {
+    apply_npc_skill_hit_to_player_with_team(
+        now,
+        npc_id,
+        npc_series,
+        npc_ar,
+        npc_opt,
+        target_acct,
+        role,
+        player_tables,
+        ground_items,
+        next_uid,
+        team_leaders,
+        eval,
+        is_melee,
+        uses_ar,
+        seed,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_npc_skill_hit_to_player_with_team(
+    now: u64,
+    npc_id: u32,
+    npc_series: i32,
+    npc_ar: i32,
+    npc_opt: Option<&mut NpcInstance>,
+    target_acct: &str,
+    role: &mut crate::listen::Role,
+    player_tables: &crate::player::PlayerTables,
+    ground_items: &mut Vec<GroundItem>,
+    next_uid: &AtomicU32,
+    team_leaders: &HashMap<String, String>,
+    eval: &crate::player::EvaluatedSkillDamage,
+    is_melee: bool,
+    uses_ar: bool,
+    seed: u64,
+    around_teammates: i32,
 ) -> Option<NpcDeathEvent> {
     role.last_combat_tick = now;
     let eff_def = (role.stats.defense() + role.status.curse_def_add(now)).max(0);
@@ -2167,7 +2381,7 @@ pub fn apply_npc_skill_hit_to_player(
     role.stat_dirty = true;
     if role.stats.life <= 0 {
         role.stats.clear_potion_states();
-        let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish();
+        let (lost_exp, lost_money, dropped_money) = role.stats.apply_npc_death_punish_with_team(around_teammates);
         role.stats.move_state = crate::player::MoveState::Stand;
         role.dialog = None;
         if dropped_money > 0 {
@@ -2230,6 +2444,29 @@ pub fn tick_npc_projectiles(
             continue;
         }
         let proj = projectiles.swap_remove(i);
+        let around = match accounts.get(&proj.target_acct).and_then(|a| a.role.as_ref()) {
+            Some(r) => {
+                let mut cnt = 0;
+                if let Some(my_leader) = team_leaders.get(&proj.target_acct) {
+                    for (other, oacc) in accounts.iter() {
+                        if other == &proj.target_acct || team_leaders.get(other) != Some(my_leader) {
+                            continue;
+                        }
+                        if let Some(orole) = oacc.role.as_ref() {
+                            if orole.world == r.world && orole.stats.fight_state != 0 && !orole.stats.is_dead() {
+                                let dx = (orole.x - r.x) as i64;
+                                let dy = (orole.y - r.y) as i64;
+                                if dx * dx + dy * dy <= crate::player::AROUND_TEAMMATE_DIST_SQ {
+                                    cnt += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                cnt
+            }
+            None => 0,
+        };
         let Some(role) = accounts.get_mut(&proj.target_acct).and_then(|a| a.role.as_mut()) else {
             continue;
         };
@@ -2242,7 +2479,7 @@ pub fn tick_npc_projectiles(
             continue;
         }
         let npc_opt = npcs.iter_mut().find(|n| n.id == proj.npc_id);
-        if let Some(ev) = apply_npc_skill_hit_to_player(
+        if let Some(ev) = apply_npc_skill_hit_to_player_with_team(
             now,
             proj.npc_id,
             proj.npc_series,
@@ -2258,6 +2495,7 @@ pub fn tick_npc_projectiles(
             proj.is_melee,
             proj.uses_ar,
             proj.seed,
+            around,
         ) {
             deaths.push(ev);
         }
@@ -2725,7 +2963,11 @@ pub fn tick_npcs_with_skills(
                             seed,
                         });
                     } else {
-                        if let Some(ev) = apply_npc_skill_hit_to_player(
+                        let around = combat_players
+                            .get(&role.world)
+                            .map(|ps| around_teammate_count_for_hit(team_leaders, ps, acct, role.x, role.y))
+                            .unwrap_or(0);
+                        if let Some(ev) = apply_npc_skill_hit_to_player_with_team(
                             now,
                             npc.id,
                             npc.series as i32,
@@ -2741,6 +2983,7 @@ pub fn tick_npcs_with_skills(
                             is_melee,
                             uses_ar,
                             seed,
+                            around,
                         ) {
                             poison_deaths.push(ev);
                         }
@@ -4164,6 +4407,9 @@ pc\战斗_wul20_罗宵七鬼.lua"
                     req_sex: None,
                     req_str: 0,
                     req_dex: 0,
+                    req_vit: 0,
+                    req_eng: 0,
+                    req_series: None,
                     req_faction: None,
                     quality: 1,
                     price: 0,
@@ -4588,5 +4834,110 @@ pc\战斗_wul20_罗宵七鬼.lua"
             7,
         );
         assert_eq!(st.stun_until, 109);
+    }
+
+    #[test]
+    fn around_teammate_count_excludes_self_and_checks_radius() {
+        let mut leaders = HashMap::new();
+        leaders.insert("dead".into(), "lead".into());
+        leaders.insert("near".into(), "lead".into());
+        leaders.insert("far".into(), "lead".into());
+        leaders.insert("other".into(), "other_lead".into());
+
+        let players = vec![
+            ("dead".into(), 1000, 1000),
+            ("near".into(), 2023, 1000), // dx = 1023 -> dx^2 = 1_046_529 <= 0xfffff (counted)
+            ("far".into(), 2024, 1000),  // dx = 1024 -> dx^2 = 1_048_576 > 0xfffff (excluded)
+            ("other".into(), 1000, 1000), // different party (excluded)
+        ];
+        assert_eq!(around_teammate_count(&leaders, &players, "dead", 1000, 1000), 1);
+        assert_eq!(around_teammate_count(&leaders, &players, "solo", 1000, 1000), 0);
+    }
+
+    #[test]
+    fn status_time_reduce_caps_and_additive_curse_stacking_333() {
+        // Poison and stun cap at 75% (frames / 4 at >= 75%).
+        for pct in [74, 75, 100] {
+            let expected = if pct >= 75 { 25 } else { 26 };
+            assert_eq!(apply_poison_or_stun_time_reduce(100, pct), expected, "pct={pct}");
+        }
+        // Freeze/slow caps at FreezeTimeReduceMax = 77.
+        assert_eq!(apply_freeze_time_reduce(100, 76), 24);
+        assert_eq!(apply_freeze_time_reduce(100, 77), 23);
+        assert_eq!(apply_freeze_time_reduce(100, 100), 23);
+
+        // Exact issue example: 60-frame poison, curse 73 lv 20 (-200), equipment +50% ->
+        // summed reduce = -150% -> 60 * (100 - (-150)) / 100 = 150 frames (NOT 90 frames).
+        let mut status = CombatStatus::default();
+        status.apply_curse(
+            0,
+            &crate::player::EvaluatedCurse {
+                skill_id: 73,
+                level: 20,
+                duration_frames: 1000,
+                poison_time_reduce_p: -200,
+                ..Default::default()
+            },
+        );
+        status.apply_poison_mix(0, "attacker", 10, 6, 10, 50);
+        assert_eq!(status.poison_ticks as u64 * status.poison_interval, 150);
+    }
+
+    #[test]
+    fn series_counter_lowers_max_resist_and_uses_uncapped_base_351() {
+        // Below max (50 < 75): no counter -> 50% (500 dmg); counter -60 -> -10% (1100 dmg).
+        assert_eq!(mitigate_channel(1000, 50, 0, 0, MIN_RESIST_FLOOR, 75), 500);
+        assert_eq!(mitigate_channel(1000, 50, 0, -60, MIN_RESIST_FLOOR, 75), 1100);
+
+        // At max (75 == 75): no counter -> 75% (250 dmg); counter -60 -> 15% (850 dmg).
+        assert_eq!(mitigate_channel(1000, 75, 0, 0, MIN_RESIST_FLOOR, 75), 250);
+        assert_eq!(mitigate_channel(1000, 75, 0, -60, MIN_RESIST_FLOOR, 75), 850);
+
+        // Over max (120 > 75):
+        // - no counter: ((120 - 75) * (95 - 75)) / 400 + 75 = 77 -> 230 dmg.
+        // - counter -60: eff_max = 75 + (-60 / 7) = 67; res = 120 - 60 = 60 (<= 67) -> 400 dmg.
+        assert_eq!(mitigate_channel(1000, 120, 0, 0, MIN_RESIST_FLOOR, 75), 230);
+        assert_eq!(mitigate_channel(1000, 120, 0, -60, MIN_RESIST_FLOOR, 75), 400);
+
+        // Over max after counter (140 > 75, counter -60 -> res = 80 > eff_max 67):
+        // ((80 - 67) * (95 - 67)) / 400 + 67 = (13 * 28) / 400 + 67 = 67 -> 330 dmg.
+        assert_eq!(mitigate_channel(1000, 140, 0, -60, MIN_RESIST_FLOOR, 75), 330);
+    }
+
+    #[test]
+    fn hit_result_tokens_include_elem_crit_and_fatal() {
+        let normal = HitResult {
+            dmg: 120,
+            elem: HitResult::elem_token(Some(crate::player::SkillElement::Fire)),
+            crit: false,
+            fatal: false,
+        };
+        assert_eq!(normal.tokens(), "elem=fire");
+
+        let crit_only = HitResult {
+            dmg: 240,
+            elem: HitResult::elem_token(None),
+            crit: true,
+            fatal: false,
+        };
+        assert_eq!(crit_only.tokens(), "elem=phys crit");
+
+        let both = HitResult {
+            dmg: 480,
+            elem: HitResult::elem_token(Some(crate::player::SkillElement::Cold)),
+            crit: true,
+            fatal: true,
+        };
+        assert_eq!(both.tokens(), "elem=cold crit fatal");
+    }
+
+    #[test]
+    fn do_hurt_zero_never_staggers_327() {
+        let mut npc = crate::aura::tests::make_test_npc(1, 53, 1000, 1000, 100);
+        npc.hit_recover = 0;
+        npc.hurt_frame = 10;
+        for seed in 0..500u64 {
+            assert!(!npc.try_do_hurt_with_chance(100, 0, seed), "DoHurt=0 must never stagger");
+        }
     }
 }
