@@ -574,6 +574,9 @@ impl Role {
             waypoints: self.stats.waypoints.clone(),
             timer_task_id: self.stats.timer_task_id,
             timer_rest_frames: self.stats.timer_rest_frames,
+            tong_name: String::new(),
+            tong_figure: None,
+            tong_joined_at_unix: 0,
             saved_at_unix: 0,
         }
     }
