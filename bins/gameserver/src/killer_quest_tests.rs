@@ -258,3 +258,26 @@ fn killer_compose_five_tokens_into_one_scroll() {
         out.added_items
     );
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn killer_goto_boss_warps_to_target_map_and_coords() {
+    let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
+    let tables = PlayerTables::load(&root);
+    let mut worlds = HashMap::new();
+    // Map 73 (Phục Lưu động) must be in loaded_worlds for NewWorld to succeed.
+    worlds.insert(73, (1500 * 32, 2900 * 32));
+
+    let mut p = make_player(&tables, "Traveler", 25);
+    run_script(&root, &tables, &worlds, NIESHICHEN, "main", &mut p).expect("main");
+    let accept = run_script_with_arg(&root, &tables, &worlds, NIESHICHEN, "givetask", 1, &mut p)
+        .expect("givetask");
+    let dlg = format!("{:?}", accept.dialog);
+    assert!(dlg.contains("goto_boss"), "givetask dialog should offer goto_boss: {dlg}");
+
+    let out = run_script(&root, &tables, &worlds, NIESHICHEN, "goto_boss", &mut p)
+        .expect("goto_boss");
+    // Boss #1: map 73, minimap (193, 184) -> NewWorld (73, 193*8, 184*16) -> pixel (1544*32, 2944*32).
+    assert_eq!(out.warped, Some((73, 193 * 8 * 32, 184 * 16 * 32)));
+    assert_eq!(p.world, 73);
+}
