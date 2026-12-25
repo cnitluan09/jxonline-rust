@@ -1032,3 +1032,38 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `GetAccount` | `0x08122b20` | `LuaGetAccountName` | Trả tên tài khoản hiện tại của nhân vật (`lua_vm/api/player.rs`). |
 | `WriteLog` | `0x08130200` | `LuaWriteLog` | Ghi log script qua `tracing` (`lua_vm/api/misc.rs`). |
 | `GetTiredDegree` | `0x081243d0` | `LuaGetTiredDegree` | Trả `0` (trạng thái sung sức, không áp dụng hệ thống giới hạn giờ chơi đời sau) (`lua_vm/api/player.rs`). |
+
+---
+
+## Phần 20 - Ghi đè trạng thái kỹ năng (`#285`)
+
+Đối chiếu `re/dump/src/KNpc_combat.c` (`KNpc::SetStateSkillEffect` `0x080a11b0`):
+
+| Trường hợp | Điều kiện | Hành vi |
+|---|---|---|
+| Chưa có `skill_id` | `nTime == 0` | Trả `0`, không thêm node. |
+| Chưa có `skill_id` | `nTime > 0` | Thêm node mới với `(skill_id, level, remaining_frames = nTime)`. |
+| Đã có `skill_id` | `nTime == 0` | Xóa state (đặt thời gian còn lại = 0). |
+| Đã có `skill_id` | `nStateType != 0` | Thay thuộc tính, cấp và **cập nhật** `remaining_frames = nTime`. |
+| Đã có `skill_id` | `bForce != 0 && nStateType == 0` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+| Đã có `skill_id` | `level == existing.level` | Làm mới `remaining_frames = nTime`. |
+| Đã có `skill_id` | `level < existing.level` | Từ chối (không đổi cấp, bonus hay thời gian). |
+| Đã có `skill_id` | `level > existing.level` | Thay thuộc tính, cấp và **giữ nguyên** `remaining_frames`. |
+
+Đã cập nhật `apply_skill_state` / `apply_skill_state_ex` trong `bins/gameserver/src/player.rs` và kiểm tra kết quả trả về trước khi gọi `set_aura_bonus` trong `bins/gameserver/src/listen/commands.rs`.
+
+
+---
+
+## Phần 20 - Nhịp phát vòng sáng (`#301`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y` bằng `objdump -d` (chưa cấu hình REA/Ghidra MCP trong phiên này) và `re/dump/src/KNpc_combat.c`:
+
+- **`KNpc::ProcessState` (`0x0809f6f0`)**:
+  - Tại `0x0809f711..0x0809f731`, kiểm tra chu kỳ `m_LoopFrames % 10 == 0` (nhân với `0x66666667`, chia 10 rồi so sánh lại với `m_LoopFrames`).
+  - Gọi `KNpc::CastAura(this, m_ActiveAuraID, level)` tại `0x0809f885` (NPC) và `0x0809fd1f` (người chơi).
+- **`KNpc::CastAura` (`0x0809f4a0`)**:
+  - Kiểm tra `level > 0`, cờ trạng thái `+0x1878 <= 0` và `m_FightMode == 1` (`0x20388(%edx, %eax) == 1`) trước khi phát gói đồng bộ và gọi `KSkill::Cast`.
+  - Không có logic phát thêm ngoài lịch khi mục tiêu mới vào vùng (`npc_missing_poison`).
+- Đã bỏ `npc_missing_poison` trong `bins/gameserver/src/aura.rs`, chỉ phát vòng sáng đúng nhịp `now % AURA_PULSE_INTERVAL_TICKS == 0` (10 frame).
+
