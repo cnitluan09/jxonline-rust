@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 
 mod emei;
+mod six_sects;
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
@@ -72,13 +73,16 @@ fn admin_card_redeems_rewards_through_game_commands() {
 
     assert_eq!(command(&use_card, &mut account.clone(), 2, &world), "fail admin_card_denied
 ");
-    assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
-    assert!(run("choose 0").contains("Kỹ năng 120"));
+    assert!(!run(&use_card).contains("120"));
+    let skill_menu = run("choose 0");
+    assert!(skill_menu.contains("Kỹ năng 90"));
+    assert!(!skill_menu.contains("120"));
     assert_eq!(command("choose 2", &mut account.clone(), 2, &world), "dlg_close
 fail admin_card_denied
 ");
-    // Skill 710 is a post-SHXT 120 skill absent from SHXT 2006 `skills.txt`.
-    let _ = run("choose 2");
+    // Vị trí 2 trở về menu chính; không còn đường cấp 710.
+    assert!(run("choose 2").contains("Thẻ Admin"));
+    assert_eq!(world.accounts.lock().unwrap()["cardtest"].role.as_ref().unwrap().stats.have_magic(710), -1);
     assert!(run(&use_card).contains("Thẻ Admin"));
     run("choose 0");
     assert!(run("choose 1").contains("skill 339 20"));
@@ -418,6 +422,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -508,6 +513,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
         last_attack_at: None,
+        last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
@@ -1814,7 +1820,7 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     std::fs::create_dir_all(path.join("settings")).unwrap();
     let expected = crate::player::sect_skill_list("tianren");
     let mut table = String::from("SkillId\tMaxLevel\n");
-    for id in expected.iter().copied().chain([715, 339, 342, 302, 351, 710]) {
+    for id in expected.iter().copied().chain([715, 365, 368, 716]) {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
@@ -1862,15 +1868,15 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
     // switching to Tian Ren to exercise the server guard as well as the hidden options.
     {
         let mut accounts = world.accounts.lock().unwrap();
-        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+        accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
     }
     assert!(run(&use_card).contains("Kỹ năng 90 và 120"));
     assert!(run("choose 0").contains("Kỹ năng 120"));
-    assert!(run("choose 2").contains("skill 710 1"));
+    assert!(run("choose 2").contains("skill 716 1"));
     for max_choice in [2, 3] {
         {
             let mut accounts = world.accounts.lock().unwrap();
-            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "tangmen".into();
+            accounts.get_mut("u33b").unwrap().role.as_mut().unwrap().stats.faction = "wudang".into();
         }
         run(&use_card);
         run("choose 0");
@@ -3640,4 +3646,49 @@ fn targeted_cast_tracks_moving_npc_at_release_frame_60() {
     let delay: u32 = p[10].parse().unwrap();
     assert_eq!((mx, my), (tx1, ty1), "362 must spawn at the monster's LIVE position, not stale frame 0");
     assert_eq!(delay, 0, "mnew released at IsReachFrame(60) starts falling immediately");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_near_cooldown_and_max_len_378() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "near_p", "少林派");
+    add_role(&world, "far_p", "少林派");
+    add_role(&world, "other_map", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (sw, sx, sy) = {
+            let s = accounts["sender"].role.as_ref().unwrap();
+            (s.world, s.x, s.y)
+        };
+        let n = accounts.get_mut("near_p").unwrap().role.as_mut().unwrap();
+        (n.world, n.x, n.y) = (sw, sx + 100, sy + 100);
+        let f = accounts.get_mut("far_p").unwrap().role.as_mut().unwrap();
+        (f.world, f.x, f.y) = (sw, sx + 5000, sy + 5000);
+        let o = accounts.get_mut("other_map").unwrap().role.as_mut().unwrap();
+        (o.world, o.x, o.y) = (sw + 1, sx, sy);
+    }
+    let mut acct = Some("sender".to_string());
+
+    // 1) Near channel reaches only same-map nearby player.
+    world.frames.store(100, Ordering::Relaxed);
+    let reply = command("say near hello_near", &mut acct, 1, &world);
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["near_p"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("hello_near")));
+        assert!(accounts["far_p"].role.as_ref().unwrap().pending_events.is_empty());
+        assert!(accounts["other_map"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+
+    // 2) Cooldown: sending again before 20 ticks is rejected; at +20 ticks succeeds.
+    world.frames.store(110, Ordering::Relaxed);
+    assert!(command("say near too_fast", &mut acct, 1, &world).contains("fail chat_cooldown"));
+    world.frames.store(120, Ordering::Relaxed);
+    assert!(command("say near ok_again", &mut acct, 1, &world).contains("ok say"));
+
+    // 3) Message > 255 bytes is rejected.
+    world.frames.store(200, Ordering::Relaxed);
+    let long = "a".repeat(256);
+    assert!(command(&format!("say near {long}"), &mut acct, 1, &world).contains("fail msg_too_long"));
 }
