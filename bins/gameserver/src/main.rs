@@ -13,6 +13,8 @@ mod enchase;
 mod gaibang_data_tests;
 #[cfg(test)]
 mod jail_tests;
+#[cfg(test)]
+mod killer_cot_scripts_tests;
 mod item;
 mod listen;
 mod lua_vm;

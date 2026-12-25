@@ -1530,3 +1530,25 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global `"PlayerIndex"`: nếu `nil`, không phải số, hoặc ngoài `1..=1199` trả `-1`. Kiểm tra `Player[idx].m_nIndex` (offset `+0x20404`): phải thỏa `0 <= m_nIndex < MAX_NPC` (`[0x82bb4a8]`), ngược lại trả `-1` (người đã thoát có `m_nIndex` không hợp lệ). | `lua_vm/mod.rs` (`ScriptCtx::current_player_id`) |
 | `LuaGetTeamMemberId` (`GetTeamMember`) | `0x08127510` | Gọi `GetPlayerIndex(L)` để lấy đội của người chơi hiện tại, trả `nCaptain` (slot `1`) hoặc thành viên thứ `n` (`2..=8`), nếu không hợp lệ đẩy `-1.0`. | `lua_vm/api/player.rs` (`cb_get_team_member` trả `fnv1a(acct)` khớp `PlayerIndex`) |
 | Callback khi `GetPlayerIndex(L) <= 0` | `0x0813aaf0`, `0x08127fb0`, `0x081246c0`, `0x08129140`, `0x081290d0`, `0x08128780`, `0x08124d50`, `0x08124430`, `0x08127460` | Không báo lỗi Lua và không tác động lên người chơi khác: `GetTask`/`GetName` đẩy `nil`; `GetLevel` trả `0` giá trị (`nil`); `GetCash`/`Pay`/`GetTeamSize` đẩy `0`; `SetTask`/`Earn`/`Msg2Player`/`Say`/`Talk` bỏ qua (no-op, trả `0`). | `lua_vm/api/*.rs` (`cur_player` / `cur_slot_mut`), `listen/commands.rs` (`run_role_script_arg`, `apply_other_script_players_locked`, `deliver_other_script_players`) |
+
+---
+
+## Phần 24 - Rà soát script Sát thủ và Thách thức thời gian theo phạm vi SHXT (`#539`)
+
+Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `data/server/script/missions/challengeoftime/` (15 file), vì client SHXT 2006 (`data/client/`) không chứa các script này. Script làm sạch lặp lại được: `scripts/strip_post_shxt_killer_cot.py`.
+
+| Hằng số / Luật | Bản 6.0 / PGaming | Quyết định SHXT 2006 | Lý do |
+|---|---|---|---|
+| `KILLER_MAXCOUNT` | `SoLuongBossSatThuTrongNgay = 10` (`pgaming`) | Giữ `8` | Theo comment gốc trong `nieshichen.lua`: `KILLER_MAXCOUNT = 8` |
+| Số thành viên tối thiểu TTT | `SoNguoiThapNhatThamGiaVuotAi = 1` (`pgaming`) | Giữ `4` (`COT_MIN_TEAM_SIZE`) | Luật tổ đội chuẩn SHXT |
+| Số lượt TTT/ngày | `SoLanVuotAiTrongNgay = 1` (`pgaming`) | Giữ `2` (`COT_DAILY_LIMIT`) | Theo thoại gốc trong `nieshichen.lua`: tối đa 2 lần/ngày |
+| `TIME_SIGNUP` | `10` phút | Giữ `5` phút | Theo thoại gốc trong `nieshichen.lua`: báo danh 5 phút |
+| `LIMIT_FINISH`, `MISSION_MATCH`, timers | `30 * 60` giây, mission `22`, timer `41, 42, 43` | Giữ nguyên | Cốt lõi SHXT |
+| `pgaming/configserver/*`, `phanthuonghoatdong.lua` | Include & gọi override | Bỏ | Cấu hình private server ngoài bản gốc |
+| `tbBirthday0905`, `tbChangeDestiny`, `jiefangri_award`, `G_ACTIVITY`, `tbLog`, `storm/*`, `BigBoss`, `greatnight_huang_event`, `doubleexp.lua`, `activitysys/*`, `tbTalkDailyTask` | Include & hook đời sau | Bỏ / comment | Sự kiện 2009-2012 và hệ thống 6.0 ngoài SHXT |
+| `mibao_head.lua`, `shashou_mibao.lua` | Sát thủ mật bảo | Bỏ Include | Ngoài phạm vi #374 |
+| `chuangguang30*`, `npc/transfer.lua`, `item/chuangguanbaoxiang.lua` | Vượt ải 30 người (map `957`) | Không gọi từ script SHXT | Ngoài phạm vi #374 |
+| `rank_perday.lua`, `DailyRankLadderId`, `Ladder_*`, `tsk_rank_*` | Bảng xếp hạng ngày | Bỏ / comment | Ngoài phạm vi #374 |
+| `VARV_XIAONIESHICHEN_BATCH`, `VARV_BATCH_MODEL`, `npcNhiepThiTran.lua` | Tiểu Nhiếp Thí Trần & bản vá VNG 2011 | Bỏ / comment | Đời sau SHXT |
+| `tongaward_killer`, `tongaward_challengeoutoftime` | Thưởng cống hiến bang hội | Comment tạm | Chưa có hệ thống bang hội |
+
