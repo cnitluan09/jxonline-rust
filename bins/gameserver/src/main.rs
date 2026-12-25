@@ -10,6 +10,8 @@ mod combat;
 mod cuiyan_quest_tests;
 mod enchase;
 #[cfg(test)]
+mod fengling_ferry_data_tests;
+#[cfg(test)]
 mod gaibang_data_tests;
 #[cfg(test)]
 mod jail_tests;
