@@ -590,3 +590,31 @@ python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
 - Test với dữ liệu cần cả bộ UI của `huynq55-v3/jxonline-data`, gồm layout
   VLOFFLINE và hình `spr/ui3/vltk_vi/`. Bản giải nén SHXT cũ thiếu các file này
   sẽ làm các test cửa hàng/túi/Kỳ Trân Các có sẵn trên main thất bại.
+
+---
+
+## Đồng bộ Tây Sơn thôn và Lưỡng Thủy động (#366)
+
+Phạm vi: map `175` (`江南区/西山村`, không đặt cấp quái) và map `181`
+(`江南区/罗霄山/两水洞迷宫`, cấp quái `85`). Không mở map `180` (`#242`) và
+`196` (`#298`).
+
+```sh
+python scripts/sync_xishan_liangshui_maps.py --check
+python scripts/sync_xishan_liangshui_maps.py <SHXT 2006> <server 6.0>
+python -m unittest scripts/test_sync_xishan_liangshui_maps.py
+cargo test -p gameserver xishan_liangshui_map_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` từ client SHXT
+  2006 (`data/client/`). Các file `_Region_S.dat` (`175`: 56 vùng, `181`: 247
+  vùng) và script lối đi (`script/江南区/西山村/`,
+  `script/江南区/罗霄山/两水洞迷宫/`, cùng các trap nối ở La Tiêu sơn, Vũ Di
+  sơn, Nhạn Đãng sơn) lấy từ `data/server/` (bản 6.0).
+- **Rà soát NPC Tây Sơn thôn (`175`):** `_Region_S.dat` có 0 NPC. 10 NPC được nạp
+  bởi `script/global/addxishancunnpc.lua` (`李欣 2005-01-26`), toàn bộ thuộc thời
+  SHXT (Bất Tỉnh Nhân Sĩ, Tây Sơn Tiểu Nhị, Nguyệt Lượng Thỏ, Kỳ Kỳ, Câu Tẫn
+  Thiên hạ Độc Cô Khách, Biên Thành Lãng Tử, Giáo Luyện Trần Lộ Sinh, Vĩ Chỉ Cầm
+  Ma, Bất Thị Ngã Thị Phong, Thủy Tinh Bình Quả) — không có NPC đời sau SHXT.
+  Lưu ý đường dẫn script trong file đó hiện còn lỗi mojibake
+  (`\script\ẵưÄẽầứ\ẻữẫẵ´ồ\npc\...`) cần xử lý ở task riêng nếu mở thoại NPC.

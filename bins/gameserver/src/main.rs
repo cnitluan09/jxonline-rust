@@ -34,6 +34,8 @@ mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
 #[cfg(test)]
+mod xishan_liangshui_map_tests;
+#[cfg(test)]
 mod tangmen_data_tests;
 
 use std::env;
