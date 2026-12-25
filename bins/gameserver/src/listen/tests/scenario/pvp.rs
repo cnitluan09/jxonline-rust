@@ -251,3 +251,241 @@ fn scenario_set_punish_and_forbid_pk_525() {
     report.assert_all_passed();
 }
 
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_tong_kim_classic_map44_528() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(44) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Tống Kim cổ điển trọn vòng trên map 44 (#528)");
+
+    // 1. Verify mission table strips inline "--" comment on Mission 1.
+    let m1_script = {
+        let mut root = sc.world.root.lock().unwrap();
+        let mgr = crate::mission::MissionManager::load(&mut root);
+        mgr.mission_scripts.get(&1).cloned()
+    };
+    let m1_expected = r"\script\missions\宋金战场pk战\宋金战场pk大战.lua";
+    report.record(
+        "Mission 1 trỏ đúng script Tống Kim cổ điển",
+        m1_expected,
+        format!("{m1_script:?}"),
+        m1_script.as_deref() == Some(m1_expected),
+        m1_script.clone().unwrap_or_default(),
+    );
+
+    // 2. Spawn Song player (lv 50, cash 5000) and Jin attacker.
+    let song_hash = sc.spawn_player(PlayerCfg {
+        faction: "少林派",
+        series: 0,
+        camp: 1,
+        pk_mode: 1,
+        pk_value: 0,
+        fight_state: 0,
+        x: 886 * 32,
+        y: 4499 * 32,
+        life: 1,
+        mana: 1_000,
+        ..PlayerCfg::new("song1", "SongHero")
+    });
+    let _jin_hash = sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3,
+        camp: 2,
+        pk_mode: 2,
+        pk_value: 0,
+        fight_state: 1,
+        x: 886 * 32 + 40,
+        y: 4499 * 32,
+        life: 5_000,
+        mana: 5_000,
+        weapon_particular: Some(3),
+        skills: vec![(361, 20)],
+        ..PlayerCfg::new("jin1", "JinAttacker")
+    });
+    sc.with_role_mut("song1", |r| {
+        r.stats.level = 50;
+        r.stats.cash = 5_000;
+        r.stats.exp = 10_000;
+        r.stats.next_exp = 100_000;
+    });
+
+    // Helper to execute a named Lua function from a real Tống Kim script file.
+    let exec_tk = |sc: &mut ScenarioWorld, acct: &str, script: &str, func: &str| {
+        let now = sc.world.frames.load(Ordering::Relaxed);
+        let outcome = {
+            let (mut pv, snap) = {
+                let accounts = sc.world.accounts.lock().unwrap();
+                let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
+                let pv = crate::lua_vm::ScriptPlayerView {
+                    name: role.name.clone(),
+                    team: Default::default(),
+                    world: role.world,
+                    x: role.x,
+                    y: role.y,
+                    stats: role.stats.clone(),
+                };
+                let snap = crate::listen::commands::build_lua_world_snapshot(&sc.world, acct);
+                (pv, snap)
+            };
+            let out = {
+                let _g = crate::lua_vm::push_world_snapshot(snap);
+                let root = sc.world.root.lock().unwrap();
+                crate::lua_vm::run_script_with_arg(
+                    &root,
+                    &sc.world.player_tables,
+                    &sc.world.loaded_worlds,
+                    script,
+                    func,
+                    0,
+                    &mut pv,
+                )
+            }
+            .unwrap_or_else(|e| panic!("Lua error in {script}::{func}: {e}"));
+            let mut accounts = sc.world.accounts.lock().unwrap();
+            let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+            role.stats = pv.stats;
+            role.world = pv.world;
+            role.x = pv.x;
+            role.y = pv.y;
+            out
+        };
+        crate::listen::commands::apply_mission_and_npc_ops_depth(&sc.world, acct, &outcome, now, 0);
+        outcome
+    };
+
+    // 3. InitMission(): opens state=1, starts timer 4, hides both generals.
+    {
+        sc.world.missions.lock().unwrap().open(44, 1);
+    }
+    let init_out = exec_tk(&mut sc, "song1", m1_expected, "InitMission");
+    let (ms_state_init, has_t4, hide_cnt) = {
+        let mgr = sc.world.missions.lock().unwrap();
+        let m = mgr.get(44, 1).unwrap();
+        let hides = init_out
+            .npc_ops
+            .iter()
+            .filter(|op| matches!(op, crate::lua_vm::NpcOp::Hide { .. }))
+            .count();
+        (m.get_value(1), m.rest_time(4) > 0, hides)
+    };
+    report.record(
+        "InitMission() mở báo danh và ẩn tướng",
+        "MS_STATE=1, timer4>0, hide_ops=2",
+        format!("MS_STATE={ms_state_init}, timer4={has_t4}, hide_ops={hide_cnt}"),
+        ms_state_init == 1 && has_t4 && hide_cnt == 2,
+        format!("{:?}", init_out.npc_ops),
+    );
+
+    // 4. Sign up via real 宋金战场宋方主管npc.lua -> Yes().
+    let song_npc = r"\script\missions\宋金战场pk战\宋金战场宋方主管npc.lua";
+    let _yes_out = exec_tk(&mut sc, "song1", song_npc, "Yes");
+    let (cash_after, punish_flag, forbid_pk, allow_team, m_count, death_script) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let r = accounts.get("song1").unwrap().role.as_ref().unwrap();
+        let mgr = sc.world.missions.lock().unwrap();
+        let cnt = mgr.get(44, 1).map(|m| m.count_members(1)).unwrap_or(0);
+        (
+            r.stats.cash,
+            r.stats.death_punish,
+            r.stats.forbid_change_pk,
+            r.stats.allow_create_team,
+            cnt,
+            r.stats.death_script.clone(),
+        )
+    };
+    let join_ok = cash_after == 2_000
+        && !punish_flag
+        && forbid_pk
+        && !allow_team
+        && m_count == 1
+        && !death_script.is_empty();
+    report.record(
+        "Báo danh phe Tống (Yes)",
+        "cash=2000, punish=false, forbid_pk=true, team=false, count=1",
+        format!(
+            "cash={cash_after}, punish={punish_flag}, forbid_pk={forbid_pk}, team={allow_team}, count={m_count}, ds={death_script}"
+        ),
+        join_ok,
+        death_script,
+    );
+
+    // 5. RunMission(): MS_STATE=2, starts timer 5, puts song1 into fight_state=1.
+    let _run_out = exec_tk(&mut sc, "song1", m1_expected, "RunMission");
+    let (ms_state_run, has_t5, fs_run) = {
+        let mgr = sc.world.missions.lock().unwrap();
+        let m = mgr.get(44, 1).unwrap();
+        let accounts = sc.world.accounts.lock().unwrap();
+        let fs = accounts.get("song1").unwrap().role.as_ref().unwrap().stats.fight_state;
+        (m.get_value(1), m.rest_time(5) > 0, fs)
+    };
+    report.record(
+        "RunMission() bắt đầu giao chiến",
+        "MS_STATE=2, timer5>0, fight_state=1",
+        format!("MS_STATE={ms_state_run}, timer5={has_t5}, fight_state={fs_run}"),
+        ms_state_run == 2 && has_t5 && fs_run == 1,
+        String::new(),
+    );
+
+    // 6. Verify SJ_JoinS() moved song1 to Song camp (31168, 133472), then test PvP death with SetPunish(0).
+    let (sw, sx, sy) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let r = accounts.get("song1").unwrap().role.as_ref().unwrap();
+        (r.world, r.x, r.y)
+    };
+    assert_eq!((sw, sx, sy), (44, 31168, 133472));
+    sc.with_role_mut("song1", |r| {
+        r.x = 1000;
+        r.y = 1000;
+        r.stats.life = 1;
+        r.stats.fight_state = 1;
+    });
+    sc.with_role_mut("jin1", |r| {
+        r.world = sw;
+        r.x = 1040;
+        r.y = 1000;
+    });
+    let out_kill = sc.exec("jin1", &format!("attack {song_hash} 361"));
+    sc.tick(20);
+    let (hp_d, exp_d, cash_d) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let r = accounts.get("song1").unwrap().role.as_ref().unwrap();
+        (r.stats.life, r.stats.exp, r.stats.cash)
+    };
+    let ground_d = sc.world.ground_items.lock().unwrap().len();
+    report.record(
+        "Chết trong trận Tống Kim không bị phạt",
+        "HP=0, EXP=10000, cash=2000, ground=0",
+        format!("HP={hp_d}, EXP={exp_d}, cash={cash_d}, ground={ground_d}"),
+        hp_d == 0 && exp_d == 10_000 && cash_d == 2_000 && ground_d == 0,
+        out_kill,
+    );
+
+    // 7. EndMission() / GameOver(): resets MS_STATE=0, restores SetPunish(1), SetCreateTeam(1), fight_state=0, death_script="".
+    let _end_out = exec_tk(&mut sc, "song1", m1_expected, "EndMission");
+    let (ms_state_end, punish_end, team_end, fs_end, ds_end) = {
+        let mgr = sc.world.missions.lock().unwrap();
+        let st = mgr.get(44, 1).map(|m| m.get_value(1)).unwrap_or(-1);
+        let accounts = sc.world.accounts.lock().unwrap();
+        let r = accounts.get("song1").unwrap().role.as_ref().unwrap();
+        (
+            st,
+            r.stats.death_punish,
+            r.stats.allow_create_team,
+            r.stats.fight_state,
+            r.stats.death_script.clone(),
+        )
+    };
+    report.record(
+        "EndMission() / GameOver() dọn trạng thái",
+        "MS_STATE=0, punish=true, team=true, fight_state=0, ds=''",
+        format!(
+            "MS_STATE={ms_state_end}, punish={punish_end}, team={team_end}, fight_state={fs_end}, ds='{ds_end}'"
+        ),
+        ms_state_end == 0 && punish_end && team_end && fs_end == 0 && ds_end.is_empty(),
+        String::new(),
+    );
+
+    report.assert_all_passed();
+}
+
