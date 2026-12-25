@@ -35,6 +35,8 @@ mod world;
 mod wudang_quest_tests;
 #[cfg(test)]
 mod tangmen_data_tests;
+#[cfg(test)]
+mod tong_kim_map_tests;
 
 use std::env;
 use std::io::Write;

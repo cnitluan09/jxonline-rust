@@ -590,3 +590,31 @@ python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
 - Test với dữ liệu cần cả bộ UI của `huynq55-v3/jxonline-data`, gồm layout
   VLOFFLINE và hình `spr/ui3/vltk_vi/`. Bản giải nén SHXT cũ thiếu các file này
   sẽ làm các test cửa hàng/túi/Kỳ Trân Các có sẵn trên main thất bại.
+
+---
+
+## Kiểm kê và đồng bộ map Tống Kim (#527)
+
+Phạm vi: map `44`, `323-331`, `344-355`, `357-386`, `516-517` (loại trừ `332-335`,
+`336-343`, `356` không phải bản đồ Tống Kim).
+
+```sh
+python scripts/sync_tong_kim_maps.py --check
+python scripts/sync_tong_kim_maps.py --client-pak-dir <thư mục chứa update01.pak SHXT 2006>
+python -m unittest scripts/test_sync_tong_kim_maps.py
+cargo test -p gameserver tong_kim_map_tests
+```
+
+- **Map `44`, `323-331`, `344-355`, `360-380`, `384-386`, `516-517`:** đã có trong
+  `WorldSet.ini`, đủ `_Region_S.dat` và `_Region_C.dat`.
+- **Map `357-359` (`特殊用地/平原单挑战场`, rect `95,95,100,99`):** server có sẵn
+  21 `_Region_S.dat`. Client đã được bổ sung đủ **25 `_Region_C.dat`** trích xuất
+  từ `SHXT 2006\data\update01.pak` (17.609 entries) qua `pak-unpack` theo rect
+  chuẩn `95,95,100,99` từ `server/maps/特殊用地/平原单挑战场.wor` (đồng thời sửa
+  `client/maps/特殊用地/平原单挑战场.wor` vốn bị `rect=95,94,100,80` đảo ngược
+  trong `update01.pak`); phủ 100% cả 21 tọa độ vùng của server.
+- **Map `381-383` (`特殊用地/密林战场`, rect `97,78,132,102`) — blocker nguồn dữ liệu:**
+  client có đủ 420 `_Region_C.dat`, nhưng server **không có** `_Region_S.dat` và
+  chưa đăng ký vào `WorldSet.ini`. Bản server 6.0 `maps.pak` chỉ có `新密林战场`
+  (330 file) thay cho `密林战场`; `update03.pak`/`update3.pak` chỉ có 7 file
+  `_Region_S.dat`, không đủ để mở bản đồ.
