@@ -62,7 +62,10 @@ pub fn coordinates(text: &str) -> Vec<TextCoord> {
                 || matches!(c, '/' | '-' | '+')
                 || (c == '.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
         });
-        let boundary = !text[..start].chars().next_back().is_some_and(bad_edge) && !right_bad;
+        // Parentheses already delimit the pair: map labels need not include
+        // a space before them. Bare x/y still needs lexical boundaries.
+        let boundary =
+            (paren || !text[..start].chars().next_back().is_some_and(bad_edge)) && !right_bad;
         if let (Some(x), Some(y)) = (x, y) {
             let slash = sep == Some(b'/');
             let context = normalize_map(&text[..start]);
@@ -133,7 +136,22 @@ pub fn normalize_map(s: &str) -> String {
 /// the colon in an indoor doorway label). Subsequent comma-separated points
 /// inherit it. Unknown named destinations stay unknown rather than becoming local.
 pub fn map_before(text: &str, at: usize, names: &[(i32, String)]) -> Option<i32> {
-    let prefix = normalize_map(&text[..at]);
+    let before = &text[..at];
+    let scope = if format!(" {}", normalize_map(before)).contains(" cua vao ") {
+        // The indoor name identifies the destination of the door, not the
+        // map containing the coordinates. Never fall back to it when the
+        // outdoor label after ':' is unknown or missing.
+        let Some((heading, outdoor)) = before.rsplit_once(':') else {
+            return None;
+        };
+        if !format!(" {}", normalize_map(heading)).contains(" cua vao ") {
+            return None;
+        }
+        outdoor
+    } else {
+        before
+    };
+    let prefix = normalize_map(scope);
     let mut matches = Vec::new();
     for (id, name) in names {
         let name = normalize_map(name);
@@ -149,7 +167,7 @@ pub fn map_before(text: &str, at: usize, names: &[(i32, String)]) -> Option<i32>
             }
         }
     }
-    matches.sort_unstable_by_key(|&(pos, len, _)| std::cmp::Reverse((pos, len)));
+    matches.sort_unstable_by_key(|&(pos, len, _)| std::cmp::Reverse((pos + len, len)));
     let &(pos, len, id) = matches.first()?;
     (!matches
         .iter()
@@ -181,6 +199,27 @@ mod tests {
             assert!(coordinates(s).is_empty(), "{s}");
         }
     }
+    #[test]
+    fn attached_parentheses_and_overlapping_map_names() {
+        assert_eq!(coordinates("Võ Đang Phái(210,195)").len(), 1);
+        let names = vec![(81, "Võ Đang Sơn".into()), (999, "Sơn".into())];
+        let text = "Võ Đang Sơn (210,195)";
+        assert_eq!(map_before(text, text.find('(').unwrap(), &names), Some(81));
+    }
+
+    #[test]
+    fn doorway_with_unknown_outdoor_map_does_not_target_indoor_world() {
+        let names = vec![(84, "Tử Tiêu Đại Điện".into())];
+        let text = "Cửa vào Tử Tiêu Đại Điện: Ngoại thành chưa có tên (210,195)";
+        assert_eq!(map_before(text, text.find('(').unwrap(), &names), None);
+        let text = "Vị trí: Cửa vào Tử Tiêu Đại Điện: Ngoại thành chưa có tên (210,195)";
+        assert_eq!(map_before(text, text.find('(').unwrap(), &names), None);
+        let text = "Vị trí: Cửa vào Tử Tiêu Đại Điện(210,195)";
+        assert_eq!(map_before(text, text.find('(').unwrap(), &names), None);
+        let text = "Cửa vào Tử Tiêu Đại Điện(210,195)";
+        assert_eq!(map_before(text, text.find('(').unwrap(), &names), None);
+    }
+
     #[test]
     fn doorway_uses_map_after_colon_and_normalizes_names() {
         let names = vec![(81, "Võ Đang Phái".into()), (84, "Tử Tiêu Đại Điện".into())];

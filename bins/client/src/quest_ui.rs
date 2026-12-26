@@ -220,6 +220,7 @@ pub struct QuestCoordButton {
     world: Option<i32>,
     map_name: String,
     was_hot: bool,
+    pressed_here: bool,
 }
 
 #[derive(Clone)]
@@ -303,6 +304,7 @@ fn coord_targets(text: &str, waypoints: &[Waypoint], ctx: &CoordContext) -> Vec<
                 world,
                 map_name,
                 was_hot: false,
+                pressed_here: false,
             }
         })
         .collect()
@@ -527,10 +529,11 @@ pub fn update_quest_input(
     body_q: Query<&ComputedNode, With<QuestBody>>,
     mut coords: QuestCoordInput,
 ) {
-    if !f.in_game {
-        return;
-    }
-    if dialog.open || dialog.dead {
+    if !f.in_game || dialog.open || dialog.dead {
+        for (mut target, ..) in &mut coords.buttons {
+            target.pressed_here = false;
+            target.was_hot = false;
+        }
         return;
     }
 
@@ -544,6 +547,10 @@ pub fn update_quest_input(
     }
 
     if !state.open {
+        for (mut target, ..) in &mut coords.buttons {
+            target.pressed_here = false;
+            target.was_hot = false;
+        }
         return;
     }
 
@@ -575,6 +582,9 @@ pub fn update_quest_input(
     let pressed = mouse.pressed(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::QuestPanel);
     let released = mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::QuestPanel);
 
+    let start_press = mouse.just_pressed(MouseButton::Left);
+    let allow_press = start_press && ui_pointer.allows_left(UiSurfaceKind::QuestPanel);
+    let release_anywhere = mouse.just_released(MouseButton::Left);
     let over_viewport =
         phys_cursor.is_some_and(|pt| vp_q.iter().any(|(cn, tf)| cn.contains_point(*tf, pt)));
     for (mut target, cn, tf, mut bg) in &mut coords.buttons {
@@ -593,7 +603,17 @@ pub fn update_quest_input(
         } else {
             Color::srgb(0.12, 0.12, 0.12)
         };
-        if hot && released {
+        if start_press {
+            target.pressed_here = hot && allow_press;
+        }
+        if hot && allow_press {
+            ui_pointer.consume_left();
+        }
+        let clicked = hot && released && target.pressed_here;
+        if release_anywhere || (!mouse.pressed(MouseButton::Left) && !start_press) {
+            target.pressed_here = false;
+        }
+        if clicked {
             ui_pointer.consume_left();
             activate_coord(
                 &target,
@@ -917,6 +937,9 @@ mod tests {
             Some(81)
         );
         assert_eq!(coord_targets("(900,900)", &[], &ctx)[0].world, None);
+        let unknown_door="Cửa vào Tử Tiêu Đại Điện: Ngoại thành chưa có tên (210,195)";
+        assert_eq!(coord_targets(unknown_door,&[],&ctx)[0].world,None);
+        assert_eq!(coord_targets(unknown_door,&[Waypoint {world:81,x:210,y:195}],&ctx)[0].world,Some(81));
         let mut no_bounds = ctx.clone();
         no_bounds.bounds = None;
         assert_eq!(coord_targets("(210,195)", &[], &no_bounds)[0].world, None);
@@ -936,9 +959,66 @@ mod tests {
         activate_coord(&target, 84, "紫霄大殿", &mut minimap, &mut chat);
         assert_eq!(minimap.pending_move_coord, None);
     }
+    fn quest_input_world(
+        cursor: Vec2,
+        surface: UiSurfaceKind,
+        current_world: i32,
+        button_center: Vec2,
+    ) -> (World, Schedule) {
+        use bevy::math::Affine2;
+        let mut world = World::new();
+        world.insert_resource(Form {
+            in_game: true,
+            ..default()
+        });
+        world.insert_resource(Audio::silent());
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<Messages<MouseWheel>>();
+        world.init_resource::<DialogState>();
+        world.init_resource::<MinimapState>();
+        world.init_resource::<crate::chat_ui::ChatState>();
+        world.init_resource::<HudActions>();
+        world.insert_resource(QuestJournalState {
+            open: true,
+            ..default()
+        });
+        world.insert_resource(WorldMapState {
+            current_world,
+            ..default()
+        });
+        world.init_resource::<crate::hud_ui::InGameUiState>();
+        world.insert_resource(UiPointerState {
+            cursor_phys: Some(cursor),
+            top_surface: Some(surface),
+            ..default()
+        });
+        world.spawn((
+            QuestBodyViewport,
+            ComputedNode {
+                size: Vec2::splat(100.0),
+                ..default()
+            },
+            UiGlobalTransform::default(),
+        ));
+        world.spawn((QuestBody, ComputedNode::default()));
+        let button = coord_targets("Võ Đang Phái (210,195)", &[], &context()).remove(0);
+        world.spawn((
+            button,
+            ComputedNode {
+                size: Vec2::splat(20.0),
+                ..default()
+            },
+            UiGlobalTransform::from(Affine2::from_translation(button_center)),
+            BackgroundColor::default(),
+        ));
+        let mut schedule = Schedule::default();
+        schedule.add_systems(update_quest_input);
+        (world, schedule)
+    }
+
     #[test]
     fn quest_input_consumes_visible_click_and_rejects_clipped_or_covered_targets() {
-        use bevy::math::Affine2;
         for (cursor, surface, current_world, expected, consumed) in [
             (
                 Vec2::ZERO,
@@ -957,57 +1037,14 @@ mod tests {
             (Vec2::ZERO, UiSurfaceKind::QuestPanel, 84, None, true),
             (Vec2::ZERO, UiSurfaceKind::InventoryPanel, 81, None, false),
         ] {
-            let mut world = World::new();
-            world.insert_resource(Form {
-                in_game: true,
-                ..default()
-            });
-            world.insert_resource(Audio::silent());
-            world.init_resource::<ButtonInput<KeyCode>>();
-            let mut mouse = ButtonInput::<MouseButton>::default();
-            mouse.press(MouseButton::Left);
-            mouse.release(MouseButton::Left);
-            world.insert_resource(mouse);
-            world.init_resource::<Messages<MouseWheel>>();
-            world.init_resource::<DialogState>();
-            world.init_resource::<MinimapState>();
-            world.init_resource::<crate::chat_ui::ChatState>();
-            world.init_resource::<HudActions>();
-            world.insert_resource(QuestJournalState {
-                open: true,
-                ..default()
-            });
-            world.insert_resource(WorldMapState {
-                current_world,
-                ..default()
-            });
-            world.init_resource::<crate::hud_ui::InGameUiState>();
-            world.insert_resource(UiPointerState {
-                cursor_phys: Some(cursor),
-                top_surface: Some(surface),
-                ..default()
-            });
-            world.spawn((
-                QuestBodyViewport,
-                ComputedNode {
-                    size: Vec2::splat(100.0),
-                    ..default()
-                },
-                UiGlobalTransform::default(),
-            ));
-            world.spawn((QuestBody, ComputedNode::default()));
-            let button = coord_targets("Võ Đang Phái (210,195)", &[], &context()).remove(0);
-            world.spawn((
-                button,
-                ComputedNode {
-                    size: Vec2::splat(20.0),
-                    ..default()
-                },
-                UiGlobalTransform::from(Affine2::from_translation(cursor)),
-                BackgroundColor::default(),
-            ));
-            let mut schedule = Schedule::default();
-            schedule.add_systems(update_quest_input);
+            let (mut world, mut schedule) =
+                quest_input_world(cursor, surface, current_world, cursor);
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Left);
             schedule.run(&mut world);
             assert_eq!(
                 world.resource::<MinimapState>().pending_move_coord,
@@ -1017,6 +1054,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dragging_release_onto_coordinate_does_not_activate_it() {
+        let (mut world, mut schedule) = quest_input_world(
+            Vec2::new(0.0, 70.0),
+            UiSurfaceKind::QuestPanel,
+            81,
+            Vec2::ZERO,
+        );
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        schedule.run(&mut world);
+        world.resource_mut::<UiPointerState>().cursor_phys = Some(Vec2::ZERO);
+        {
+            let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+            mouse.clear();
+            mouse.release(MouseButton::Left);
+        }
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<MinimapState>().pending_move_coord, None);
+    }
+
+    #[test]
+    fn coordinate_requires_press_and_release_on_same_button_and_cancels_for_modal() {
+        for modal in [false, true] {
+            let (mut world, mut schedule) =
+                quest_input_world(Vec2::ZERO, UiSurfaceKind::QuestPanel, 81, Vec2::ZERO);
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            schedule.run(&mut world);
+            assert_eq!(world.resource::<MinimapState>().pending_move_coord, None);
+            assert!(world.resource::<UiPointerState>().left_consumed);
+            world.resource_mut::<ButtonInput<MouseButton>>().clear();
+            if modal {
+                world.resource_mut::<DialogState>().open = true;
+                schedule.run(&mut world);
+                world.resource_mut::<DialogState>().open = false;
+            }
+            world.resource_mut::<UiPointerState>().left_consumed = false;
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Left);
+            schedule.run(&mut world);
+            assert_eq!(
+                world.resource::<MinimapState>().pending_move_coord,
+                if modal { None } else { Some((210, 195)) }
+            );
+        }
+    }
     #[test]
     fn changing_world_refreshes_journal_even_when_closed() {
         let mut world = World::new();
