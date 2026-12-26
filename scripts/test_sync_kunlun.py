@@ -130,6 +130,8 @@ class KunlunManifestTests(unittest.TestCase):
                     "end\r\n"
                 ).encode("utf-8"),
             )
+            self._put(srv, sync_kunlun.TONG_XIYAN, b"function main()\n\t-- SHXT #564: di thang vao old_main().\n\told_main()\nend\nfunction old_main()\nend\n")
+            self._put(srv, sync_kunlun.XUANJIZI, b"function main()\n\t-- SHXT #564: di thang vao common_talk().\n\tcommon_talk()\nend\nfunction common_talk()\nend\n")
             self.assertEqual(len(sync_kunlun.apply_local_patches(srv)), 2)
             rec_text = rec.read_bytes().decode("utf-8-sig")
             self.assertIn("add_kl(10)", rec_text)
@@ -145,6 +147,44 @@ class KunlunManifestTests(unittest.TestCase):
             self.assertIn("{322,323,325,708}", st_text)
             self.assertIn("AddMagic(708,20)", st_text)
             # Chạy lại idempotent
+            self.assertEqual(sync_kunlun.apply_local_patches(srv), [])
+
+    def test_patch_tong_xiyan_and_xuanjizi_remove_post_shxt_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp)
+            self._put(srv, sync_kunlun.RECRUITER, b"function go()\n\tadd_kl(10)\nend;\nfunction kl_check_yes()\n\t-- SHXT #563: da vo hieu hoa ma sao chep sai tu Nga My.\nend;\n")
+            self._put(srv, sync_kunlun.SKILLS_TABLE, b"function add_kl(lvl)\n\tAddMagic(630)\n\tAddMagic(372,20)\n\tAddMagic(375,20)\n\tAddMagic(394)\nend\n")
+            tx = self._put(
+                srv,
+                sync_kunlun.TONG_XIYAN,
+                (
+                    '\ufeffInclude("\\\\script\\\\misc\\\\eventsys\\\\eventsys.lua")\r\n'
+                    'Include("\\\\script\\\\dailogsys\\\\dailog.lua")\r\n'
+                    'function main()\r\n\tEventSys:GetType("AddNpcOption"):OnEvent()\r\nend\r\n'
+                    'function old_main()\r\nend\r\n'
+                ).encode("utf-8"),
+            )
+            xz = self._put(
+                srv,
+                sync_kunlun.XUANJIZI,
+                (
+                    '\ufeffInclude("\\\\script\\\\task\\\\lv120skill\\\\head.lua")\r\n'
+                    'Include("\\\\script\\\\misc\\\\daiyitoushi\\\\toushi_function.lua")\r\n'
+                    '-- [stripped] Include("\\\\script\\\\task\\\\150skilltask\\\\g_task.lua")\r\n'
+                    'Include("\\\\script\\\\dailogsys\\\\g_dialog.lua")\r\n'
+                    'function main()\r\n\tG_TASK:OnMessage("Côn Lôn", tbDailog, "DialogWithNpc")\r\nend\r\n'
+                    'function common_talk()\r\nend\r\n'
+                ).encode("utf-8"),
+            )
+            self.assertEqual(len(sync_kunlun.apply_local_patches(srv)), 2)
+            tx_text = tx.read_bytes().decode("utf-8-sig")
+            self.assertNotIn("EventSys", tx_text)
+            self.assertIn("old_main()", tx_text)
+            xz_text = xz.read_bytes().decode("utf-8-sig")
+            self.assertNotIn("G_TASK", xz_text)
+            self.assertNotIn("lv120skill", xz_text)
+            self.assertNotIn("daiyitoushi", xz_text)
+            self.assertIn("common_talk()", xz_text)
             self.assertEqual(sync_kunlun.apply_local_patches(srv), [])
 
 
