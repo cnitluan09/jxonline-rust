@@ -6292,3 +6292,25 @@ fn shxt_skills_missing_on_horse_column_falls_back_to_time_per_cast_250() {
         "missing TimePerCastOnHorse column must fall back to TimePerCast instead of 0"
     );
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn duplicate_account_login_rejected_until_disconnect_640() {
+    let Some(world) = world_with_role("dup_acct") else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let acc = accounts.get_mut("dup_acct").unwrap();
+        acc.password = "pw".into();
+        acc.active_session = Some(1);
+    }
+    let mut s2 = None;
+    let reply = command("login dup_acct pw", &mut s2, 2, &world);
+    assert_eq!(reply, "fail account_online\n");
+    assert!(s2.is_none());
+
+    // After session 1 disconnects, session 2 can log in.
+    world.accounts.lock().unwrap().get_mut("dup_acct").unwrap().active_session = None;
+    let reply2 = command("login dup_acct pw", &mut s2, 2, &world);
+    assert_eq!(reply2, "ok\n");
+    assert_eq!(s2.as_deref(), Some("dup_acct"));
+}
