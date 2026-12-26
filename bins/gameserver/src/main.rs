@@ -18,6 +18,8 @@ mod jail_tests;
 #[cfg(test)]
 mod killer_cot_data_tests;
 #[cfg(test)]
+mod killer_cot_scripts_tests;
+#[cfg(test)]
 mod kunlun_data_tests;
 mod item;
 mod listen;
