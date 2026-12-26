@@ -1840,4 +1840,26 @@ fn run_loaded_script_multi(
 
 
 #[cfg(test)]
+pub(crate) fn cached_global_number(script_vpath: &str, name: &str) -> Option<f64> {
+    let key = script_cache_key(script_vpath);
+    let cname = CString::new(name).ok()?;
+    SCRIPT_VMS.with(|vms| {
+        let vms = vms.borrow();
+        let st = vms.get(&key)?;
+        unsafe {
+            let ty = (st.lib.getglobal)(st.ptr, cname.as_ptr());
+            let val = if ty == LUA_TNUMBER {
+                let mut ok = 0;
+                let n = (st.lib.tonumberx)(st.ptr, -1, &mut ok);
+                if ok != 0 { Some(n) } else { None }
+            } else {
+                None
+            };
+            (st.lib.settop)(st.ptr, -2);
+            val
+        }
+    })
+}
+
+#[cfg(test)]
 mod tests;

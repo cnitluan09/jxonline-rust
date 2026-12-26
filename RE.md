@@ -1617,6 +1617,27 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` bằng Ghidra 12.2:
 
 ---
 
+## Phần 25 - Rà soát script Sát thủ và Thách thức thời gian theo phạm vi SHXT (`#539`)
+
+Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `data/server/script/missions/challengeoftime/` (15 file), vì client SHXT 2006 (`data/client/`) không chứa các script này. Script làm sạch lặp lại được: `scripts/strip_post_shxt_killer_cot.py`.
+
+| Hằng số / Luật | Bản 6.0 / PGaming | Quyết định SHXT 2006 | Lý do |
+|---|---|---|---|
+| `KILLER_MAXCOUNT` | `SoLuongBossSatThuTrongNgay = 10` (`pgaming`) | Giữ `8` | Theo comment gốc trong `nieshichen.lua`: `KILLER_MAXCOUNT = 8` |
+| Số thành viên tối thiểu TTT | `SoNguoiThapNhatThamGiaVuotAi = 1` (`pgaming`) | Giữ `4` (`COT_MIN_TEAM_SIZE`) | Luật tổ đội chuẩn SHXT |
+| Số lượt TTT/ngày | `SoLanVuotAiTrongNgay = 1` (`pgaming`) | Giữ `2` (`COT_DAILY_LIMIT`) | Theo thoại gốc trong `nieshichen.lua`: tối đa 2 lần/ngày |
+| `TIME_SIGNUP` | `10` phút | Giữ `5` phút | Theo thoại gốc trong `nieshichen.lua`: báo danh 5 phút |
+| `LIMIT_FINISH`, `MISSION_MATCH`, timers | `30 * 60` giây, mission `22`, timer `41, 42, 43` | Giữ nguyên | Cốt lõi SHXT |
+| `pgaming/configserver/*`, `phanthuonghoatdong.lua` | Include & gọi override | Bỏ | Cấu hình private server ngoài bản gốc |
+| `tbBirthday0905`, `tbChangeDestiny`, `jiefangri_award`, `G_ACTIVITY`, `tbLog`, `storm/*`, `BigBoss`, `greatnight_huang_event`, `doubleexp.lua`, `activitysys/*`, `tbTalkDailyTask` | Include & hook đời sau | Bỏ / comment | Sự kiện 2009-2012 và hệ thống 6.0 ngoài SHXT |
+| `mibao_head.lua`, `shashou_mibao.lua` | Sát thủ mật bảo | Bỏ Include | Ngoài phạm vi #374 |
+| `chuangguang30*`, `npc/transfer.lua`, `item/chuangguanbaoxiang.lua` | Vượt ải 30 người (map `957`) | Không gọi từ script SHXT | Ngoài phạm vi #374 |
+| `rank_perday.lua`, `DailyRankLadderId`, `Ladder_*`, `tsk_rank_*` | Bảng xếp hạng ngày | Bỏ / comment | Ngoài phạm vi #374 |
+| `VARV_XIAONIESHICHEN_BATCH`, `VARV_BATCH_MODEL`, `npcNhiepThiTran.lua` | Tiểu Nhiếp Thí Trần & bản vá VNG 2011 | Bỏ / comment | Đời sau SHXT |
+| `tongaward_killer`, `tongaward_challengeoutoftime` | Thưởng cống hiến bang hội | Comment tạm | Chưa có hệ thống bang hội |
+
+---
+
 ## Script NPC param và rơi đồ theo tỉ lệ cho nhiệm vụ boss Sát thủ (`#541`)
 
 Đối chiếu trực tiếp `re/dump/jx_linux_y`:
