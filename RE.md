@@ -1558,3 +1558,14 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global `"PlayerIndex"`: nếu `nil`, không phải số, hoặc ngoài `1..=1199` trả `-1`. Kiểm tra `Player[idx].m_nIndex` (offset `+0x20404`): phải thỏa `0 <= m_nIndex < MAX_NPC` (`[0x82bb4a8]`), ngược lại trả `-1` (người đã thoát có `m_nIndex` không hợp lệ). | `lua_vm/mod.rs` (`ScriptCtx::current_player_id`) |
 | `LuaGetTeamMemberId` (`GetTeamMember`) | `0x08127510` | Gọi `GetPlayerIndex(L)` để lấy đội của người chơi hiện tại, trả `nCaptain` (slot `1`) hoặc thành viên thứ `n` (`2..=8`), nếu không hợp lệ đẩy `-1.0`. | `lua_vm/api/player.rs` (`cb_get_team_member` trả `fnv1a(acct)` khớp `PlayerIndex`) |
 | Callback khi `GetPlayerIndex(L) <= 0` | `0x0813aaf0`, `0x08127fb0`, `0x081246c0`, `0x08129140`, `0x081290d0`, `0x08128780`, `0x08124d50`, `0x08124430`, `0x08127460` | Không báo lỗi Lua và không tác động lên người chơi khác: `GetTask`/`GetName` đẩy `nil`; `GetLevel` trả `0` giá trị (`nil`); `GetCash`/`Pay`/`GetTeamSize` đẩy `0`; `SetTask`/`Earn`/`Msg2Player`/`Say`/`Talk` bỏ qua (no-op, trả `0`). | `lua_vm/api/*.rs` (`cur_player` / `cur_slot_mut`), `listen/commands.rs` (`run_role_script_arg`, `apply_other_script_players_locked`, `deliver_other_script_players`) |
+
+---
+
+## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)
+
+Đối chiếu `re/dump/src/KNpcAI.c`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcAI::ProcessAIType01` → `CommonAction` | `0x080a8e70` | Khi `ProcessAIType01` gọi `CommonAction`, bản gốc gửi một lệnh `do_walk` trọn đoạn tới điểm đích thay vì roll hướng ngẫu nhiên mới mỗi tick (18 lần/giây). Trước đây `tick_npcs_with_skills` xóa `patrol_target` mỗi tick khi có `aggro` và không lưu điểm đích của `CommonAction`, khiến Boss Hoàng Kim (`AIMode = 1`, `AIParam1 = 50/80`, `AIParam2 = 25`) giật liên tục quanh 1 ô. | `bins/gameserver/src/combat.rs` (`tick_npcs_with_skills`: giữ `patrol_target` với timeout 27 tick cho đến khi đến nơi/bị chặn/vào vùng an toàn) |
+| `KNpcAI::FollowAttack` / `KeepAttackRange` | `0x080a72c0` / `0x080a7020` | Khi `dist <= 32px` (`dist_sq <= 0x400`) lùi ra theo `KeepAttackRange(walk_speed + 0x20)`; khi xa hơn tầm đánh đi tới điểm cách mục tiêu `min(atk_r, vis_r) / 2`. | `bins/gameserver/src/combat.rs` (`tick_npcs_with_skills`: dùng `(wx, wy)` từ `FollowAttackAction::WalkTo` thay vì luôn `step_toward(role.x, role.y)`) |

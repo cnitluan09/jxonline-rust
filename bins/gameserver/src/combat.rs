@@ -3173,8 +3173,8 @@ pub fn tick_npcs_with_skills(
         let mut ai_add_life_time = 0i32;
 
         if let Some(ref acct) = npc.aggro.clone() {
-            npc.patrol_target = None;
             if !npc.can_attack() {
+                npc.patrol_target = None;
                 npc.aggro = None;
                 continue;
             }
@@ -3195,13 +3195,37 @@ pub fn tick_npcs_with_skills(
             };
             npc.check_attack_target(None, target_dead, target_peaceful);
             if !target_valid || npc.aggro.is_none() {
+                npc.patrol_target = None;
                 npc.aggro = None;
                 continue;
             }
             let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) else {
+                npc.patrol_target = None;
                 npc.aggro = None;
                 continue;
             };
+            // Continue a committed `CommonAction` `do_walk` segment instead of re-rolling a new
+            // random destination every tick (`KNpcAI::CommonAction` sends a single `do_walk`).
+            if let Some((px, py)) = npc.patrol_target {
+                let spd = (npc.walk_speed.max(5) * (100 + npc.status.curse_walk_speed_p(now)).clamp(10, 300) / 100).max(1);
+                let spd = if now < npc.status.slow_until { (spd / 2).max(2) } else { spd };
+                if now >= npc.next_patrol_tick || scene_dist(npc.x, npc.y, px, py) <= spd as f64 {
+                    npc.patrol_target = None;
+                } else if let Some((nx, ny)) = step_toward(npc.x, npc.y, px, py, spd, npc.world, obstacles, false) {
+                    let enters_safe = safe_zones
+                        .get(&npc.world)
+                        .is_some_and(|s| s.contains(&(nx.div_euclid(32), ny.div_euclid(32))));
+                    if !enters_safe {
+                        npc.x = nx;
+                        npc.y = ny;
+                        npc.state = NpcState::Walk;
+                        continue;
+                    }
+                    npc.patrol_target = None;
+                } else {
+                    npc.patrol_target = None;
+                }
+            }
             let dist = scene_dist(npc.x, npc.y, role.x, role.y);
             let default_atk_radius = if npc.skills[0].0 > 0 {
                 player_tables
@@ -3237,12 +3261,24 @@ pub fn tick_npcs_with_skills(
                         let in_safe = safe_zones
                             .get(&npc.world)
                             .is_some_and(|sz| sz.contains(&(px.div_euclid(32), py.div_euclid(32))));
-                        if !in_safe && walkable(obstacles, npc.world, px, py) {
-                            if let Some((nx, ny)) = step_toward(npc.x, npc.y, px, py, npc.walk_speed.max(3), npc.world, obstacles, false) {
+                        let spd = (npc.walk_speed.max(5) * (100 + npc.status.curse_walk_speed_p(now)).clamp(10, 300) / 100).max(1);
+                        let spd = if now < npc.status.slow_until { (spd / 2).max(2) } else { spd };
+                        if !in_safe
+                            && walkable(obstacles, npc.world, px, py)
+                            && scene_dist(npc.x, npc.y, px, py) > spd as f64
+                        {
+                            npc.patrol_target = Some((px, py));
+                            npc.next_patrol_tick = now + 27;
+                            if let Some((nx, ny)) = step_toward(npc.x, npc.y, px, py, spd, npc.world, obstacles, false) {
                                 npc.x = nx;
                                 npc.y = ny;
                                 npc.state = NpcState::Walk;
+                            } else {
+                                npc.patrol_target = None;
+                                npc.state = NpcState::Stand;
                             }
+                        } else {
+                            npc.state = NpcState::Stand;
                         }
                     } else {
                         npc.state = NpcState::Stand;
@@ -3312,8 +3348,13 @@ pub fn tick_npcs_with_skills(
                 false,
                 (now % 4) as u32,
             );
+            let (walk_goal_x, walk_goal_y) = match follow_action {
+                FollowAttackAction::WalkTo { x, y } => (x, y),
+                _ => (role.x, role.y),
+            };
+            let too_close_reposition = matches!(follow_action, FollowAttackAction::WalkTo { .. }) && dist <= 32.0;
             let can_ranged_cast = matches!(follow_action, FollowAttackAction::CastSkill { .. }) && dist > 112.0;
-            if dist <= skill_atk_radius as f64 && (dist <= 112.0 || can_ranged_cast) {
+            if !too_close_reposition && dist <= skill_atk_radius as f64 && (dist <= 112.0 || can_ranged_cast) {
                 if now >= npc.next_attack_tick {
                     if let FollowAttackAction::CastSkill { skill_id, .. } = follow_action {
                         if dist > 112.0 {
@@ -3432,8 +3473,8 @@ pub fn tick_npcs_with_skills(
             } else if let Some((nx, ny)) = step_toward(
                 npc.x,
                 npc.y,
-                role.x,
-                role.y,
+                walk_goal_x,
+                walk_goal_y,
                 {
                     let spd = (npc.walk_speed.max(5) * (100 + npc.status.curse_walk_speed_p(now)).clamp(10, 300) / 100).max(1);
                     if now < npc.status.slow_until {
@@ -5669,5 +5710,159 @@ pc\战斗_wul20_罗宵七鬼.lua"
             5000 - r_pois.stats.life,
             370 * (100 - base_rphy) / 100 + 400 * (100 - base_rpois) / 100
         );
+    }
+
+    #[test]
+    fn boss_common_action_commits_walk_target_and_follow_attack_repositions_586() {
+        use crate::listen::{Account, Role};
+        use crate::player::{CharacterStats, PlayerTables};
+        use std::sync::atomic::AtomicU32;
+
+        let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut obstacles = HashMap::new();
+        for rx in 0..4 {
+            for ry in 0..4 {
+                obstacles.insert((53, rx, ry), Box::new([0u8; 16 * 32]));
+            }
+        }
+        let safe_zones = HashMap::new();
+        let mut ground = Vec::new();
+        let next_uid = AtomicU32::new(1);
+        let leaders = HashMap::new();
+        let gold_templates = NpcGoldTemplateTable::default();
+
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.life_max = 10_000;
+        stats.life = 10_000;
+        stats.fight_state = 1;
+        stats.cur_camp = 1;
+        let role = Role {
+            name: "Hero".into(),
+            world: 53,
+            x: 1000,
+            y: 1000,
+            stats,
+            stat_dirty: false,
+            inv_dirty: false,
+            last_combat_tick: 0,
+            last_trap_id: 0,
+            dialog: None,
+            pending_events: Vec::new(),
+            pending_msgs: Vec::new(),
+            pending_warp: None,
+            open_box_at: None,
+            open_shop_at: None,
+            open_shop_id: 0,
+            open_ktc: false,
+            active_aura: None,
+            status: CombatStatus::default(),
+            last_move_at: None,
+            last_attack_at: None,
+            last_chat_tick: None,
+            pk_switch_at: None,
+            revenge: None,
+            dir: 0,
+            last_pushed_sflags: 0,
+            team_id: 0,
+        };
+        let mut accounts = HashMap::new();
+        accounts.insert(
+            "p1".into(),
+            Account {
+                password: String::new(),
+                role: Some(role),
+                active_session: Some(1),
+            },
+        );
+
+        let base_npc = |id: u32, x: i32, y: i32, sx: i32, sy: i32| {
+            let mut npc = test_npc();
+            npc.id = id;
+            npc.kind = 0;
+            npc.world = 53;
+            npc.x = x;
+            npc.y = y;
+            npc.spawn_x = sx;
+            npc.spawn_y = sy;
+            npc.hp = 50_000;
+            npc.hp_max = 50_000;
+            npc.min_dmg = 25;
+            npc.max_dmg = 50;
+            npc.walk_speed = 10;
+            npc.active_radius = 400;
+            npc.current_active_radius = 400;
+            npc.vision_radius = 400;
+            npc.ai_mode = 1;
+            npc.ai_params = [100, 100, 0, 0, 0, 0, 0, 0, 0];
+            npc.skills = [(0, 0); 4];
+            npc.elite = 2;
+            npc.aggro = Some("p1".into());
+            npc.patrol_target = None;
+            npc.next_patrol_tick = 0;
+            npc.next_attack_tick = 0;
+            npc.state = NpcState::Stand;
+            npc
+        };
+
+        // 1. `AIMode = 1` NPC with empty skill slots (forces `CommonAction` every AI roll)
+        // must commit `patrol_target` and walk smoothly toward a single destination instead
+        // of re-rolling every tick.
+        // Place boss within `default_atk_radius` (112) and away from spawn so `ai_params[1]=100`
+        // rolls empty slot 1 -> `CommonAction` targeting spawn/random point.
+        let mut boss1 = base_npc(1, 1080, 1000, 1000, 1000);
+        boss1.walk_speed = 5;
+        let mut npcs = vec![boss1];
+        let mut targets = Vec::new();
+        for tick in 1..=5u64 {
+            let mut projs = Vec::new();
+            tick_npcs_with_skills(
+                tick,
+                None,
+                &mut projs,
+                &mut accounts,
+                &mut npcs,
+                &gold_templates,
+                &tables,
+                &mut ground,
+                &next_uid,
+                &obstacles,
+                &safe_zones,
+                &leaders,
+            );
+            targets.push(npcs[0].patrol_target);
+        }
+        let first_target = targets[0].expect("CommonAction must commit patrol_target");
+        for (i, t) in targets.iter().enumerate() {
+            assert_eq!(*t, Some(first_target), "tick {} must keep committed walk target", i + 1);
+        }
+
+        // 2. When player stands right on top of boss (`dist <= 32px`), `FollowAttack` must
+        // reposition away using `KeepAttackRange` instead of swinging in place at distance 0.
+        let mut close_boss = base_npc(2, 1000, 1000, 1000, 1000);
+        close_boss.ai_params = [0, 100, 0, 0, 0, 0, 0, 0, 0];
+        close_boss.skills = [(1, 1), (0, 0), (0, 0), (0, 0)];
+        close_boss.walk_speed = 12;
+        let mut npcs = vec![close_boss];
+        let mut projs = Vec::new();
+        tick_npcs_with_skills(
+            1,
+            None,
+            &mut projs,
+            &mut accounts,
+            &mut npcs,
+            &gold_templates,
+            &tables,
+            &mut ground,
+            &next_uid,
+            &obstacles,
+            &safe_zones,
+            &leaders,
+        );
+        assert!(
+            scene_dist(npcs[0].x, npcs[0].y, 1000, 1000) > 0.0,
+            "boss standing at dist 0 must step away via KeepAttackRange"
+        );
+        assert_eq!(npcs[0].state, NpcState::Walk);
     }
 }
