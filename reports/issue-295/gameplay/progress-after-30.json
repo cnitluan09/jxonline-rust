@@ -1,0 +1,31 @@
+{
+  "world": 85,
+  "level": 100,
+  "faction": "wudang",
+  "tasks": {
+    "5": 10240,
+    "137": 65,
+    "1027": 2
+  },
+  "event_items": {
+    "133": 0,
+    "66": 0,
+    "67": 0,
+    "68": 0
+  },
+  "timer_task_id": 0,
+  "timer_rest_frames": 0,
+  "saved_at_unix": 1798254682,
+  "skills": [
+    {
+      "id": 164,
+      "level": 0,
+      "exp": 0
+    },
+    {
+      "id": 158,
+      "level": 0,
+      "exp": 0
+    }
+  ]
+}

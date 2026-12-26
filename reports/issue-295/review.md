@@ -43,7 +43,7 @@ Muốn tái hiện bản cũ, dùng file test từ `c82c57f` trong fixture có t
 
 ## Giới hạn bằng chứng trong game
 
-Client/server của phiên QA đã mở sẵn. Snapshot RoleDB chỉ giữ tên nhân vật QA, cấp/hệ/phái, các task và kỹ năng liên quan; không có mật khẩu hoặc thông tin tài khoản. Task 5 = 5140, chưa có task 129; 365/368 đang cấp 20 do chuẩn bị Admin, không thể xem đó là thưởng nhiệm vụ 90 cấp 1. Không tick điều kiện đi hết chuỗi trong game, tiếp tục dùng `Refs #295` theo phạm vi test case người dùng đã chốt.
+Client/server của phiên QA đã mở sẵn. Snapshot RoleDB chỉ giữ tên nhân vật QA, cấp/hệ/phái, các task và kỹ năng liên quan; không có mật khẩu hoặc thông tin tài khoản. Snapshot review ban đầu có task 5 = 5140; phiên chơi tiếp đã hoàn thành chặng 20 và 30, snapshot sau trả 30 có task 5 = 10240, item 133 = 0 và timer dừng. F12 đã chuyển sang có thể nhận cấp 40. Xem [ảnh và snapshot mới](gameplay.md). Ký danh và chặng 40–90 chưa xác minh trong client. 365/368 có cấp 20 từ chuẩn bị Admin; 159/164/158 đã có cấp 0, nên không suy ra phần thưởng cấp mới từ trạng thái sau trả. Không tick điều kiện đi hết chuỗi, tiếp tục dùng `Refs #295`.
 
 ### Dữ liệu thiếu sau sửa
 
@@ -80,3 +80,10 @@ test wudang_quest_tests::quest_maps_place_each_target_and_connect_both_ways ... 
 test wudang_quest_tests::sect_quests_run_from_the_entry_to_the_level_90_reward ... ignored, cần data/server
 test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 438 filtered out; finished in 0.00s
 ```
+
+## Lượt review sau chơi thực cấp 30
+
+- Sửa report và mô tả PR còn ghi phạm vi cũ chỉ tới cấp 10. Bổ sung ảnh nhiệm vụ 20/30 và snapshot sau trả, giữ nguyên các điều kiện chưa kiểm chứng.
+- Kiểm tra lại diff Rust: thay đổi chỉ làm dữ liệu bắt buộc thiếu phải báo lỗi, không thay gameplay hoặc callback Lua.
+- PR chưa có review/inline comment mới cần xử lý tại thời điểm kiểm tra. Không merge main.
+- Chạy lại `cargo test -p gameserver wudang_ --locked -- --nocapture`: **13 đạt / 0 lỗi / 0 bỏ qua**. Không đổi code sau lượt workspace 818 đạt / 9 lỗi đã lưu, nên không chạy lại toàn workspace cho cập nhật ảnh/report.
