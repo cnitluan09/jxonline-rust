@@ -88,7 +88,18 @@ class TianrenManifestTests(unittest.TestCase):
             client, server, out = (Path(tmp) / p for p in ("client", "server", "out"))
 
             for rel in manifest["scripts"]:
-                self._put(server, rel, b"function main() end\n")
+                if rel == sync_tianren.TRNPC01:
+                    content = (
+                        b"if (UTask_world30 == 10) then\n"
+                        b"\tUtask_world30 = SetByte(GetTask(30),1,127)\n"
+                        b"\tSetTask(30,Uworld30)\n"
+                        b"end\n"
+                    )
+                elif rel == sync_tianren.TRNPC03:
+                    content = b"elseif (GetTask(30) == 5) then\n"
+                else:
+                    content = b"function main() end\n"
+                self._put(server, rel, content)
             for folder in manifest["maps"].values():
                 self._put(client, f"maps/{folder}.wor", b"[MAIN]\nrect=1,2,3,4\n")
                 self._put(client, f"maps/{folder}/v_001/002_region_c.dat", struct.pack("<III", 1, 0, 0))
@@ -138,6 +149,40 @@ class TianrenManifestTests(unittest.TestCase):
             self.assertEqual(sync_tianren.main([str(client), str(server), "--output", str(out)]), 1)
             self.assertEqual(registry.read_bytes(), before)
             self.assertFalse((out / "server/script").exists())
+
+
+    def test_patch_only_fixes_trnpc01_typo_and_trnpc03_byte1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "server"
+            tr01 = self._put(
+                root,
+                sync_tianren.TRNPC01,
+                (
+                    b"\xef\xbb\xbfelseif (UTask_world30 == 10) then\r\n"
+                    b"\tUtask_world30 = SetByte(GetTask(30),1,127)\r\n"
+                    b"\tSetTask(30,Uworld30)\r\n"
+                ),
+            )
+            tr03 = self._put(
+                root,
+                sync_tianren.TRNPC03,
+                b"\xef\xbb\xbfelseif (GetTask(30) == 5) then\r\n",
+            )
+            self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 1)
+            self.assertEqual(sync_tianren.main(["--patch-only", str(root)]), 0)
+            self.assertEqual(
+                tr01.read_bytes(),
+                (
+                    b"\xef\xbb\xbfelseif (UTask_world30 == 10) then\r\n"
+                    b"\tUworld30 = SetByte(GetTask(30),1,127)\r\n"
+                    b"\tSetTask(30,Uworld30)\r\n"
+                ),
+            )
+            self.assertEqual(
+                tr03.read_bytes(),
+                b"\xef\xbb\xbfelseif (GetByte(GetTask(30),1) == 5) then\r\n",
+            )
+            self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 0)
 
 
 if __name__ == "__main__":
