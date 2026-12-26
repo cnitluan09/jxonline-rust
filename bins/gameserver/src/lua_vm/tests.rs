@@ -44,10 +44,14 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 
 mod emei;
 mod kunlun;
+mod kunlun_30_40;
 mod kunlun_disciple;
 mod six_sects;
+mod tianren;
+mod tianren_disciple;
 mod tianwang;
 mod tianwang_30_40;
+mod tianwang_disciple;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
     use crate::player::PlayerSkill;
@@ -2160,21 +2164,23 @@ SetNpcScript(55, "\\script\\npc.lua")
 
 OpenMission(10)
 SetMissionV(2, 88, 10)
-assert(GetMissionV(2, 10) == 77)
+assert(GetMissionV(2, 10) == 88)
 SetMissionS(1, "abc", 10)
-assert(GetMissionS(1, 10) == "tong_kim")
+assert(GetMissionS(1, 10) == "abc")
 StartMissionTimer(10, 20, 90)
-assert(GetMSRestTime(10, 20) == 180)
+assert(GetMSRestTime(10, 20) == 90)
 AddMSPlayer(10, 1)
 assert(GetMSPlayerCount(10, 0) == 3)
-assert(GetMSPlayerCount(10, 1) == 2)
+assert(GetMSPlayerCount(10, 1) == 3)
 local idx, pid = GetNextPlayer(10, 0, 1)
 assert(idx == 1 and pid == 111)
 local idx2, pid2 = GetNextPlayer(10, idx, 1)
-assert(idx2 == 3 and pid2 == 333)
+assert(idx2 == 2 and pid2 == 222)
+local idx3, pid3 = GetNextPlayer(10, idx2, 1)
+assert(idx3 == 3 and pid3 == 333)
 assert(PIdx2MSDIdx(10, 222) == 2)
 assert(MSDIdx2PIdx(10, 2) == 222)
-assert(GetMSIdxGroup(10, 2) == 2)
+assert(GetMSIdxGroup(10, 2) == 1)
 assert(GetPMParam(10, 2, 1) == 42)
 assert(GetPMParam(10, 2, 2) == 7)
 SetPMParam(10, 2, 1, 99)
@@ -3053,6 +3059,7 @@ end
         &mut caller,
         HashMap::from([(mate_pid, mate)]),
         true,
+        None,
     )
     .expect("real teamhead.lua");
 
