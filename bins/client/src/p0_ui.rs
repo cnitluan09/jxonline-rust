@@ -1397,7 +1397,7 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
 
 #[allow(clippy::too_many_arguments)]
 pub fn handle_p0_buttons_and_keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: crate::hotkeys::Hotkeys,
     mut kb: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
@@ -1468,7 +1468,7 @@ pub fn handle_p0_buttons_and_keys(
 
     // Hotkeys (disabled while typing in chat or the money box, or when a modal is active)
     if !chat.typing && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
-        if keys.just_pressed(KeyCode::KeyZ) {
+        if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleAuto) {
             toggle_auto(&mut p0, player.pos, &mut chat);
         }
     }
@@ -1697,7 +1697,7 @@ pub fn tick_auto_play(
     }
 
     // 2. Periodic Auto-Buff (respects HorseLimit & EqtLimit)
-    if p0.auto.auto_buff && p0.auto.buff_cd <= 0.0 && p.jump.is_none() {
+    if p0.auto.auto_buff && p0.auto.buff_cd <= 0.0 && p.jump.is_none() && p.attack_cd <= 0.0 {
         let weapon_code = inv.equipped_weapon_code();
         for sk in &stats.skills {
             if sk.level < 1 {
@@ -1710,6 +1710,9 @@ pub fn tick_auto_play(
                 && meta.check_weapon(weapon_code).is_ok()
             {
                 actions.pending_buffs.push(sk.id);
+                if !meta.is_aura {
+                    p.attack_cd = stats.attack_cycle_secs(meta.is_physical);
+                }
                 let _ = net.tx.send(format!("cast {}", sk.id));
                 p0.auto.buff_cd = 24.0;
                 break;
