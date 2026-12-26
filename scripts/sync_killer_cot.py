@@ -68,6 +68,20 @@ COT_SCRIPTS = (
 )
 
 
+def find_ci(base: Path, rel: Path | str) -> Path:
+    """Resolve `rel` under `base` case-insensitively (handles Linux FS case differences)."""
+    cur = base
+    for part in str(rel).replace("\\", "/").split("/"):
+        if not part:
+            continue
+        if cur.is_dir():
+            hit = next((p for p in cur.iterdir() if p.name.casefold() == part.casefold()), None)
+            cur = hit if hit is not None else cur / part
+        else:
+            cur = cur / part
+    return cur
+
+
 def copy_if_missing(src_root: Path | None, dst_root: Path, rel: Path | str) -> bool:
     dst = dst_root / rel
     if dst.exists():
@@ -178,8 +192,11 @@ def sync(repo_root: Path, server_root: Path | None, check_only: bool = False) ->
             f"data/client/{MAP_REL} is absent in SHXT 2006 client (using server terrain in data/server/{MAP_REL})"
         )
 
+    worldset_path = find_ci(data_server, WORLDSET_REL)
+    maplist_path = find_ci(data_server, MAPLIST_REL)
+
     if check_only:
-        ws_text = (data_server / WORLDSET_REL).read_text(encoding="utf-8")
+        ws_text = worldset_path.read_text(encoding="utf-8")
         missing_ws = [
             mid for mid in ALL_MAP_IDS
             if not re.search(rf"^World\d+={mid}\s*$", ws_text, re.MULTILINE)
@@ -187,11 +204,11 @@ def sync(repo_root: Path, server_root: Path | None, check_only: bool = False) ->
         if missing_ws:
             raise ValueError(f"WorldSet.ini missing maps: {missing_ws}")
     else:
-        added_ws = ensure_worldset_maps(data_server / WORLDSET_REL, ALL_MAP_IDS)
+        added_ws = ensure_worldset_maps(worldset_path, ALL_MAP_IDS)
         if added_ws:
-            changed.append(f"registered maps in {WORLDSET_REL}: {added_ws}")
+            changed.append(f"registered maps in {worldset_path.relative_to(data_server)}: {added_ws}")
 
-    errors = validate_maplist(data_server / MAPLIST_REL, ALL_MAP_IDS)
+    errors = validate_maplist(maplist_path, ALL_MAP_IDS)
     errors.extend(validate_killer_txt(data_server / KILLER_TXT_REL))
     if errors:
         raise ValueError("; ".join(errors))
