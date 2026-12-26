@@ -43,6 +43,7 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 }
 
 mod emei;
+mod kunlun;
 mod six_sects;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
