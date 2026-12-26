@@ -1391,6 +1391,8 @@ pub struct PlayerTables {
     pub lead_exp_share: [i32; 5],
     /// `PKRate.ini` and `PKPunish.txt`.
     pub pk: crate::pk::PkConfig,
+    /// Memoized Lua `skill_attackradius` lookups keyed by `(skill_id, level)`.
+    pub skill_range_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, i32), i32>>>,
 }
 
 /// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
@@ -1753,6 +1755,7 @@ impl PlayerTables {
             lead_levels,
             lead_exp_share,
             pk: crate::pk::PkConfig::load(root),
+            skill_range_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -1812,22 +1815,32 @@ impl PlayerTables {
     /// Evaluates `skill_attackradius` from the skill's Lua level script when declared,
     /// falling back to the static `AttackRadius` column in `Skills.txt`.
     pub fn skill_range_at_level(&self, root: &DataRoot, id: u16, level: i32) -> i32 {
-        let base = self.skill_range(id);
-        let Some(def) = self.skills.get(&id) else {
-            return base;
-        };
-        if !def
-            .lvl_settings
-            .iter()
-            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_attackradius"))
-        {
-            return base;
+        let lv = level.max(1);
+        if let Ok(cache) = self.skill_range_cache.lock() {
+            if let Some(&cached) = cache.get(&(id, lv)) {
+                return cached;
+            }
         }
-        let attrs = eval_skill_script_attribs(root, &def.lvl_set_script, &def.lvl_settings, level.max(1));
-        attrs
-            .get("skill_attackradius")
-            .map(|&(v1, _, _)| if v1 > 0 { v1 } else { base })
-            .unwrap_or(base)
+        let base = self.skill_range(id);
+        let computed = match self.skills.get(&id) {
+            Some(def)
+                if def
+                    .lvl_settings
+                    .iter()
+                    .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_attackradius")) =>
+            {
+                let attrs = eval_skill_script_attribs(root, &def.lvl_set_script, &def.lvl_settings, lv);
+                attrs
+                    .get("skill_attackradius")
+                    .map(|&(v1, _, _)| if v1 > 0 { v1 } else { base })
+                    .unwrap_or(base)
+            }
+            _ => base,
+        };
+        if let Ok(mut cache) = self.skill_range_cache.lock() {
+            cache.insert((id, lv), computed);
+        }
+        computed
     }
 
     pub fn skill_def(&self, id: u16) -> Option<&SkillDef> {
@@ -2196,6 +2209,12 @@ pub struct CharacterStats {
     pub mate_name: String,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
+    /// `SetPunish(flag)` (`0x081228f0`): whether death applies EXP/money/item penalties (`KNpc::DeathPunish`).
+    pub death_punish: bool,
+    /// `ForbidChangePK(flag)` (`0x08122a20`): blocks client-initiated PK mode changes (`KPlayerPK::SetNormalPKState`).
+    pub forbid_change_pk: bool,
+    /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
+    pub allow_create_team: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2410,6 +2429,9 @@ impl CharacterStats {
             logout_rv: false,
             mate_name: String::new(),
             death_script: String::new(),
+            death_punish: true,
+            forbid_change_pk: false,
+            allow_create_team: true,
         }
     }
 
@@ -5908,6 +5930,8 @@ mod tests {
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 0,
+            next_ai_tick: 0,
+            patrol_is_chase: false,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,

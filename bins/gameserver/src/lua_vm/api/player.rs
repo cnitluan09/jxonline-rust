@@ -411,33 +411,37 @@ lua_cb!(cb_search_player, |ctx, lib, l| {
     1
 });
 
+/// Finds the `(captain_pid, member_pid)` pair for a 2-member party whose members are both online.
+fn find_two_member_team(ctx: &ScriptCtx, team_id: i64) -> Option<(u32, u32)> {
+    if team_id <= 0 {
+        return None;
+    }
+    let team_id = team_id as u32;
+    let (cap_pid, mem_pid) = ctx.players.values().find_map(|slot| {
+        if slot.view.team.id == team_id && slot.view.team.members.len() == 2 {
+            Some((slot.view.team.members[0], slot.view.team.members[1]))
+        } else {
+            None
+        }
+    })?;
+    if cap_pid == mem_pid
+        || !ctx.players.contains_key(&cap_pid)
+        || !ctx.players.contains_key(&mem_pid)
+    {
+        return None;
+    }
+    Some((cap_pid, mem_pid))
+}
+
 // `LuaDoMarry` (`0x0811bf30`): takes `team_id`; requires exactly 2 online members (captain + 1),
 // sets each player's `SetMateName` to the other's name (`KPlayerChat::MakeMate` `0x081dea60`).
 lua_cb!(cb_do_marry, |ctx, lib, l| {
     if (lib.gettop)(l) < 1 {
         return 0;
     }
-    let team_id = (lib.tointegerx)(l, 1, ptr::null_mut());
-    if team_id <= 0 {
-        return 0;
-    }
-    let team_id = team_id as u32;
-    let pair = ctx.players.values().find_map(|slot| {
-        if slot.view.team.id == team_id && slot.view.team.members.len() == 2 {
-            Some((slot.view.team.members[0], slot.view.team.members[1]))
-        } else {
-            None
-        }
-    });
-    let Some((cap_pid, mem_pid)) = pair else {
+    let Some((cap_pid, mem_pid)) = find_two_member_team(ctx, (lib.tointegerx)(l, 1, ptr::null_mut())) else {
         return 0;
     };
-    if cap_pid == mem_pid
-        || !ctx.players.contains_key(&cap_pid)
-        || !ctx.players.contains_key(&mem_pid)
-    {
-        return 0;
-    }
     let cap_name = ctx.players[&cap_pid].view.name.clone();
     let mem_name = ctx.players[&mem_pid].view.name.clone();
     if let Some(cap) = ctx.players.get_mut(&cap_pid) {
@@ -448,6 +452,10 @@ lua_cb!(cb_do_marry, |ctx, lib, l| {
         mem.view.stats.set_mate_name(&cap_name);
         mem.dirty = true;
     }
+    ctx.caller_slot_mut()
+        .outcome
+        .married_pairs
+        .push((cap_name, mem_name));
     0
 });
 
@@ -490,27 +498,9 @@ lua_cb!(cb_un_marry, |ctx, lib, l| {
         return 0;
     }
 
-    let team_id = (lib.tointegerx)(l, 1, ptr::null_mut());
-    if team_id <= 0 {
-        return 0;
-    }
-    let team_id = team_id as u32;
-    let pair = ctx.players.values().find_map(|slot| {
-        if slot.view.team.id == team_id && slot.view.team.members.len() == 2 {
-            Some((slot.view.team.members[0], slot.view.team.members[1]))
-        } else {
-            None
-        }
-    });
-    let Some((cap_pid, mem_pid)) = pair else {
+    let Some((cap_pid, mem_pid)) = find_two_member_team(ctx, (lib.tointegerx)(l, 1, ptr::null_mut())) else {
         return 0;
     };
-    if cap_pid == mem_pid
-        || !ctx.players.contains_key(&cap_pid)
-        || !ctx.players.contains_key(&mem_pid)
-    {
-        return 0;
-    }
     let cap_mate = ctx.players[&cap_pid].view.stats.mate_name.clone();
     let mem_name = ctx.players[&mem_pid].view.name.clone();
     if cap_mate != mem_name || mem_name.is_empty() {
@@ -841,4 +831,15 @@ lua_cb!(cb_get_player_rev, |ctx, lib, l| {
     (lib.pushinteger)(l, wid as i64);
     (lib.pushinteger)(l, rev_id as i64);
     2
+});
+// `AddLeadExp(amount)` (`0x08123270`): adds leadership experience to the player.
+lua_cb!(cb_add_lead_exp, |ctx, lib, l| {
+    let amount = (lib.tointegerx)(l, 1, ptr::null_mut()) as i64;
+    if amount > 0 {
+        let tables = ctx.tables;
+        if let Some(slot) = ctx.cur_slot_mut(l) {
+            let _ = slot.view.stats.add_lead_exp(amount, tables);
+        }
+    }
+    0
 });
