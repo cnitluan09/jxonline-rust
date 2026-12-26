@@ -747,3 +747,42 @@ cargo test -p gameserver huanghe_yaowang_map_tests
     - `雪豹洞六层/trap/雪豹洞六层1to雪豹洞二层2.lua`
     - `雪豹洞七层/trap/雪豹洞七层1to雪豹洞八层2.lua`
     - `雪豹洞八层/trap/雪豹洞八层1to雪豹洞一层4.lua`, `雪豹洞八层/trap/雪豹洞八层2to雪豹洞七层1.lua`, `雪豹洞八层/trap/雪豹洞八层3to雪豹洞二层1.lua`, `雪豹洞八层/trap/雪豹洞八层4to雪豹洞二层1.lua`
+
+---
+
+## Đồng bộ nền nhiệm vụ Thiên Vương (#561)
+
+`scripts/tianwang_data_manifest.json` liệt kê **97 script** và **18 map**: Ba Lăng
+huyện (`53`), khu Thiên Vương Bang (`59` Thiên Vương Bang, `60` Tiền điện, `61`
+Thiên Vương Đại điện, `62` Tẩm cung, `65` Thiên Vương đảo sơn động, `66–67` Đáy
+Động Đình hồ tầng 1–2, `68` Thanh Loa đảo, `69` Thanh Loa đảo sơn động), Vũ Lăng
+sơn (`70`), Bạch Thủy động (`71`), Phục Lưu động (`73`), Miêu Lĩnh/Thần Nông Giá
+(`74`), Yến Tử động (`77` — không phải `75` Khoả Lang động), cùng ba map liên
+phái cấp 90: Côn Lôn (`131`), Bách Hoa sảnh Thúy Yên (`155`) và Lâm An (`176`).
+Không mở phòng đệ tử `63/64` (chưa có `.wor` và chưa đăng ký trong `worldset.ini`).
+
+```sh
+PYTHONUTF8=1 python scripts/sync_tianwang.py data/client data/server --output data --check --report /tmp/tianwang-sources.json
+PYTHONUTF8=1 python scripts/sync_tianwang.py data/client data/server --output data --report /tmp/tianwang-sources.json
+python -m unittest scripts/test_sync_tianwang.py
+cargo test -p gameserver tianwang_data_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` lấy từ client
+  SHXT 2006 (`data/client/`). Client không có `_Region_S.dat` và 97 script trong
+  manifest (`script/global/各派接引弟子/天王接引弟子.lua`, `script/两湖区/天王帮/`,
+  các NPC/trap/obj liên quan tại `巴陵县`, `武陵山`, `神农架`, cùng 3 NPC liên
+  phái `路人_张小泉.lua`, `路人_何暮雪.lua`, `路人_丘英.lua`), nên các file này
+  lấy từ `data/server/` (bản 6.0).
+- **Bảo toàn dữ liệu dùng chung:** công cụ không ghi đè file đã có ở đích (giữ
+  nguyên `script/global/skills_table.lua`, nhánh Sơ nhập Long Ngũ
+  `jiaoyutasknpc.lua` trên `巴陵县_杂货店老板对话.lua` và
+  `巴陵县_药店老板对话.lua`, và các script phái khác).
+- **Lưu ý hậu SHXT:** `twnpc03.lua` còn hook `EventSys`, `twnpc10.lua` còn
+  `Include` tới `120skill`/`150skill`/`daiyitoushi`/`G_TASK`. PR nền `#561` không
+  sửa logic nhiệm vụ; việc dọn hook và chỉnh `add_tw` thực hiện ở task con.
+- **Tuyến thuyền hai chiều:** Ba Lăng (`53`, `巴陵县_洞庭湖码头船夫1/2对话.lua`)
+  ↔ Thiên Vương (`59`, `天王帮_码头帮众对话.lua`) ↔ Thanh Loa đảo (`68`,
+  `twnpc11.lua`).
+- **Đáy Động Đình hồ tầng 1 ↔ tầng 2 (`66 ↔ 67`):** lối đi đặt trong `OBJ_SECTION`
+  (vật thể cầu thang) trỏ tới `洞庭湖底1to洞庭湖底2.lua` / `洞庭湖底2to洞庭湖底1.lua`.
