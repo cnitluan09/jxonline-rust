@@ -1813,6 +1813,110 @@ fn a_ladder_query_returns_the_lines_of_one_board() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn useobj_original_showladder_signboards_emit_expected_boards() {
+    let mut world = world_with_role("acc").expect("cần data/server");
+    let objs = {
+        let root = world.root.lock().expect("root");
+        let slot = crate::world::load_worlds(&root)
+            .into_iter()
+            .find(|w| w.id == 53)
+            .expect("map 53 trong WorldSet.ini");
+        let map = crate::region::load_map(&root, &slot).expect("nạp map 53");
+        build_map_objs(&root, &[map])
+    };
+    let board1 = objs
+        .iter()
+        .find(|o| o.world == 53 && o.script.contains("巴陵县-告示牌1.lua"))
+        .expect("map 53 phải có vật thể cáo thị 巴陵县-告示牌1.lua")
+        .clone();
+    let board2 = objs
+        .iter()
+        .find(|o| o.world == 53 && o.script.contains("巴陵县-告示牌2.lua"))
+        .expect("map 53 phải có vật thể cáo thị 巴陵县-告示牌2.lua")
+        .clone();
+    world.map_objs = objs;
+
+    let mut next_id = world.map_objs.iter().map(|o| o.id).max().unwrap_or(0) + 1;
+    let extra_cases = [
+        (
+            r"\script\两湖区\南岳镇\obj\南岳镇-告示牌1.lua",
+            "ladder_open 4 15",
+        ),
+        (
+            r"\script\西南北区\唐门\唐门\obj\西南北区-唐门-告示牌5.lua",
+            "ladder_open 7 18",
+        ),
+        (
+            r"\script\西南北区\江津村\地图obj\西南北区-江津村-告示牌4.lua",
+            "ladder_open 2 3 7 9 18 20",
+        ),
+    ];
+    let mut extra_objs = Vec::new();
+    for (script, expected) in extra_cases {
+        let id = next_id;
+        next_id += 1;
+        world.map_objs.push(MapObjInstance {
+            id,
+            world: board2.world,
+            x: board2.x,
+            y: board2.y,
+            data_id: board2.data_id,
+            dir: board2.dir,
+            name: String::new(),
+            script: script.to_string(),
+        });
+        extra_objs.push((id, expected, script));
+    }
+
+    {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = board2.world;
+        role.x = board2.x;
+        role.y = board2.y;
+    }
+
+    let ask = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
+    let board2_resp = ask(&format!("useobj {}", board2.id));
+    assert!(
+        board2_resp.lines().next() == Some("ladder_open 2 3 6 17")
+            && board2_resp.ends_with("dlg_close\nok useobj\n"),
+        "unexpected response for 巴陵县-告示牌2.lua:\n{board2_resp}"
+    );
+    for (id, expected, script) in extra_objs {
+        let resp = ask(&format!("useobj {id}"));
+        assert!(
+            resp.lines().next() == Some(expected) && resp.ends_with("dlg_close\nok useobj\n"),
+            "unexpected response for {script}:\n{resp}"
+        );
+    }
+
+    {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = board1.world;
+        role.x = board1.x;
+        role.y = board1.y;
+    }
+    let board1_resp = ask(&format!("useobj {}", board1.id));
+    assert!(
+        board1_resp.contains("dlg_text Nha môn thông cáo\n")
+            && board1_resp.contains("dlg_end\n")
+            && board1_resp.ends_with("ok useobj\n"),
+        "unexpected response for 巴陵县-告示牌1.lua:\n{board1_resp}"
+    );
+
+    let mut boards = vec![Vec::new(); LADDER_COUNT];
+    boards[5] = vec![LadderEntry {
+        name: "Thiên Vương".into(),
+        value: 99,
+    }];
+    *world.ladder.lock().unwrap() = boards;
+    assert_eq!(ask("ladder 6"), "ladder 6|99|Thiên Vương\nladder_end 6\nok ladder\n");
+}
+
+#[test]
 fn in_sync_region_matches_3x3_512x1024_grid() {
     let px = 512 * 10 + 100;
     let py = 1024 * 5 + 200;
