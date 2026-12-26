@@ -477,9 +477,10 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `GetItemCount` | `LuaGetTaskItemCount` | `0x812cc30` | ✅ Có | `cb_get_item_count` |
 | `Sale` | `LuaSale` | `0x812f920` | ✅ Có | `cb_sale` |
 | `OpenBox` | `LuaOpenBox` | `0x813ee70` | ✅ Có | `cb_open_box` |
-| `SetTimer` | `LuaSetTimer` | `0x812f670` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `StopTimer` | `LuaStopTimer` | `0x812f640` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `GetRestTime` | `LuaGetRestTime` | `0x8127ba0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `SetTimer` | `LuaSetTimer` | `0x812f670` | ✅ Có | `cb_set_timer` (`api/misc.rs`, tick trong `listen/commands.rs`) |
+| `StopTimer` | `LuaStopTimer` | `0x812f640` | ✅ Có | `cb_stop_timer` (`api/misc.rs`) |
+| `GetRestTime` | `LuaGetRestTime` | `0x8127ba0` | ✅ Có | `cb_get_rest_time` (`api/misc.rs`, trả frame còn lại khi `arg == 0` hoặc khớp `timer_task_id`) |
+| `GetTimerId` | `LuaGetCurTimerId` | `0x8127c30` | ✅ Có | `cb_get_timer_id` (`api/misc.rs`) |
 | `SetPropState` | `LuaSetObjPropState` | `0x811cfc0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
 | `IncludeLib` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
 | `IL` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Alias của `IncludeLib` (`cb_noop_zero`) |
