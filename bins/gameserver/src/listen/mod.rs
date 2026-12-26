@@ -1017,6 +1017,7 @@ pub fn serve(
     let started = Instant::now();
     let mut next_tick = started;
     let mut npc_projectiles: Vec<crate::combat::PendingNpcProjectile> = Vec::new();
+    let mut pending_npc_casts: Vec<crate::combat::PendingNpcSkillCast> = Vec::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1173,10 +1174,11 @@ pub fn serve(
                         &world.next_uid,
                         &team_leaders,
                     ));
-                    d.extend(crate::combat::tick_npcs_with_skills(
+                    d.extend(crate::combat::tick_npcs_with_skill_casts(
                         now,
                         Some(&root),
                         &mut npc_projectiles,
+                        Some(&mut pending_npc_casts),
                         &mut accounts,
                         &mut npcs,
                         &world.gold_templates,
@@ -1224,6 +1226,9 @@ pub fn serve(
             tick_projectiles(&world, now);
             tick_pending_melee(&world, now);
             tick_pending_casts(&world, now);
+            for cast in pending_npc_casts.drain(..) {
+                combat_tick::spawn_npc_skill_missiles(&world, &cast, 0, now);
+            }
             tick_missiles(&world, now);
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
