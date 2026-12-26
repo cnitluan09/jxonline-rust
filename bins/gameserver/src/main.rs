@@ -52,6 +52,7 @@ mod tangmen_data_tests;
 #[cfg(test)]
 mod tong_kim_map_tests;
 mod tianwang_data_tests;
+mod tianren_data_tests;
 
 use std::env;
 use std::io::Write;

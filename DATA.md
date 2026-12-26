@@ -786,3 +786,45 @@ cargo test -p gameserver tianwang_data_tests
   `twnpc11.lua`).
 - **Đáy Động Đình hồ tầng 1 ↔ tầng 2 (`66 ↔ 67`):** lối đi đặt trong `OBJ_SECTION`
   (vật thể cầu thang) trỏ tới `洞庭湖底1to洞庭湖底2.lua` / `洞庭湖底2to洞庭湖底1.lua`.
+
+---
+
+## Đồng bộ nền nhiệm vụ Thiên Nhẫn (#562)
+
+`scripts/tianren_data_manifest.json` liệt kê **86 script** và **18 map**: Hoa Sơn
+(`2`), Kiếm Các Tây Bắc (`3`), Tỏa Vân động (`6`, phối hợp `#364`), Tần Lăng
+(`7`), Lăng Tần Thủy Hoàng tầng 1 (`8`), Biện Kinh (`37`), Thiết Tháp tầng 1–3
+(`38–40`), Kiếm Các Trung Nguyên (`43`, phối hợp `#364`), và khu Thiên Nhẫn Giáo
+(`45–52`: ngoại môn, nội đường 1/tả 2/hữu 2/3, Thất Sát động `50`, Thánh động
+1–2 `51–52`).
+
+```sh
+PYTHONUTF8=1 python scripts/sync_tianren.py data/client data/server --output data --check --report /tmp/tianren-sources.json
+PYTHONUTF8=1 python scripts/sync_tianren.py data/client data/server --output data --report /tmp/tianren-sources.json
+python -m unittest scripts/test_sync_tianren.py
+cargo test -p gameserver tianren_data_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` lấy từ client
+  SHXT 2006 (`data/client/`). Client không có `_Region_S.dat` và 86 script trong
+  manifest (`script/global/各派接引弟子/天忍接引弟子.lua`, `script/中原北区/天忍教/`,
+  các script liên quan tại `华山`, `秦陵`, `剑阁西北`, `剑阁中原`, `汴京` và
+  `铁塔迷宫1..3`), nên các file này lấy từ `data/server/` (bản 6.0).
+- **Phối hợp `scripts/sync_tianren_shxt.py`:** `scripts/sync_tianren.py` kiểm
+  tra và gọi `sync_tianren_shxt.sync` để bỏ kỹ năng 120 (`715`), không ghi đè
+  trọn `script/global/skills_table.lua`. Chạy lại idempotent.
+- **Bảo toàn nhánh dùng chung:** không ghi đè file đã có ở đích; giữ nguyên
+  nhánh Thiếu Lâm (`task 38` byte 2 trên `汴京_路人16乞丐对话.lua`), Cái Bang
+  (`task 30` byte 2 trên `汴京_路人15刘员外对话.lua` và `trnpc03.lua`), Đường
+  Môn (`Uworld123 == 60`), Hoàng Kim Tà phái (`Uworld1003 == 360`) và thế giới
+  (`Uworld51 == 50` trên `trnpc08.lua`).
+- **Thiết Tháp tầng 1 ↔ 2 ↔ 3 (`38 ↔ 39 ↔ 40`):** lối đi đặt bằng `OBJ_SECTION`
+  (vật thể cầu thang) trỏ tới `铁塔迷宫1to铁塔迷宫2.lua`,
+  `铁塔迷宫2to铁塔迷宫1.lua`, `铁塔迷宫2to铁塔迷宫3.lua`,
+  `铁塔迷宫3to铁塔迷宫2.lua`.
+- **Phối hợp `#364` (map `6/43`):** map `6` có `trenemy04_1/2` trong vùng đã
+  nạp, map `43` có trap `剑阁中原to锁云洞.lua` tới `6`, và `trnpc03.lua` có đường
+  `NewWorld(43, ...)`.
+- **Lưu ý hậu SHXT:** `trnpc08.lua` còn `Include` `150skilltask`/`G_TASK`,
+  `trnpc09.lua` còn `120skill`/`daiyitoushi`. PR nền `#562` không sửa logic
+  nhiệm vụ hay `add_tr`.
