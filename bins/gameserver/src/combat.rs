@@ -2538,7 +2538,7 @@ pub fn around_teammate_count(
     count
 }
 
-fn around_teammate_count_for_hit(
+pub(crate) fn around_teammate_count_for_hit(
     team_leaders: &HashMap<String, String>,
     players_in_world: &[(String, i32, i32, i32)],
     acct: &str,
@@ -2586,6 +2586,29 @@ pub struct PendingNpcProjectile {
     pub hit_radius: f64,
     pub arrive_tick: u64,
     pub is_melee: bool,
+    pub uses_ar: bool,
+    pub eval: crate::player::EvaluatedSkillDamage,
+    pub seed: u64,
+}
+
+/// Active `SkillStyle == 0` cast queued by an NPC/Boss so `listen::combat_tick` can spawn
+/// real server missiles (`ActiveMissile` + `mnew`/`mend`/`mhit`) at the NPC's skill level.
+#[derive(Clone, Debug)]
+pub struct PendingNpcSkillCast {
+    pub npc_id: u32,
+    pub npc_world: i32,
+    pub npc_series: i32,
+    pub npc_min_dmg: i32,
+    pub npc_max_dmg: i32,
+    pub npc_ar: i32,
+    pub target_acct: String,
+    pub skill_id: u16,
+    pub skill_lv: i32,
+    pub resolved: crate::player::SkillDef,
+    pub start_x: i32,
+    pub start_y: i32,
+    pub aim_x: i32,
+    pub aim_y: i32,
     pub uses_ar: bool,
     pub eval: crate::player::EvaluatedSkillDamage,
     pub seed: u64,
@@ -2984,7 +3007,41 @@ pub fn tick_npcs_with_skills(
     safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
     team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
+    tick_npcs_with_skill_casts(
+        now,
+        root,
+        npc_projectiles,
+        None,
+        accounts,
+        npcs,
+        gold_templates,
+        player_tables,
+        ground_items,
+        next_uid,
+        obstacles,
+        safe_zones,
+        team_leaders,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn tick_npcs_with_skill_casts(
+    now: u64,
+    root: Option<&DataRoot>,
+    npc_projectiles: &mut Vec<PendingNpcProjectile>,
+    mut npc_skill_casts: Option<&mut Vec<PendingNpcSkillCast>>,
+    accounts: &mut HashMap<String, Account>,
+    npcs: &mut [NpcInstance],
+    gold_templates: &NpcGoldTemplateTable,
+    player_tables: &crate::player::PlayerTables,
+    ground_items: &mut Vec<GroundItem>,
+    next_uid: &AtomicU32,
+    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
+    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    team_leaders: &HashMap<String, String>,
+) -> Vec<NpcDeathEvent> {
     let mut poison_deaths = Vec::new();
+    let mut world_ncasts: Vec<(i32, String)> = Vec::new();
     // Pre-index online combat-ready players per world so aggressive NPCs (`AIMode 1..=3`)
     // can scan nearby targets in O(players_on_map) without scanning accounts on empty maps.
     let mut combat_players: HashMap<i32, Vec<(String, i32, i32, i32)>> = HashMap::new();
@@ -3373,23 +3430,6 @@ pub fn tick_npcs_with_skills(
                             npc.patrol_target = None;
                             npc.patrol_is_chase = false;
                             if now >= npc.next_attack_tick {
-                                if let FollowAttackAction::CastSkill { skill_id, .. } = follow_action {
-                                    if dist > 112.0 {
-                                        let dx = (role.x - npc.x) as f32;
-                                        let dy = (role.y - npc.y) as f32;
-                                        let angle = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
-                                        let dir = ((angle / (std::f32::consts::TAU / 8.0)).round() as i32).rem_euclid(8);
-                                        role.pending_events.push(format!(
-                                            "ncast {} {} {} {} {} {} {}",
-                                            npc.id, skill_id, dir, npc.x, npc.y, role.x, role.y
-                                        ));
-                                        npc.next_attack_tick = now + npc.cast_frame.max(npc.attack_frame).max(1);
-                                    } else {
-                                        npc.next_attack_tick = now + npc.attack_frame.max(1);
-                                    }
-                                } else {
-                                    npc.next_attack_tick = now + npc.attack_frame.max(1);
-                                }
                                 npc.state = NpcState::Attack { until: now + 10 };
                                 role.last_combat_tick = now;
                                 let seed = now ^ ((npc.id as u64) << 16);
@@ -3401,7 +3441,15 @@ pub fn tick_npcs_with_skills(
                                 let sdef = (used_skill_id > 0)
                                     .then(|| player_tables.skill_def(used_skill_id))
                                     .flatten();
-                                let mut eval = match (root, sdef) {
+                                let resolved_opt = match (root, sdef) {
+                                    (Some(r), Some(d)) => Some(d.resolved_at_level(r, used_skill_lv)),
+                                    _ => None,
+                                };
+                                let active_def = resolved_opt.as_ref().or(sdef);
+                                let use_server_missiles = npc_skill_casts.is_some()
+                                    && resolved_opt.as_ref().is_some_and(|d| d.uses_server_missiles())
+                                    && !crate::player::CharacterStats::is_basic_attack(used_skill_id);
+                                let mut eval = match (root, active_def) {
                                     (Some(r), Some(d)) => crate::player::SkillDef::evaluate_skill_damage(
                                         r,
                                         Some(d),
@@ -3427,63 +3475,123 @@ pub fn tick_npcs_with_skills(
                                     eval.deadly_pct = (eval.deadly_pct + deadly_p).max(0);
                                 }
                                 let eff_npc_ar = ((npc.ar as i64) * (100 + npc.status.curse_ar_pct(now) as i64).max(0) / 100) as i32;
-                                let is_melee = sdef.map(|d| d.is_melee).unwrap_or(true);
-                                let uses_ar = sdef.map(|d| d.is_use_ar).unwrap_or(true);
-                                let flight = sdef
-                                    .filter(|d| !is_melee && d.missle_move_kind != 0 && d.missle_speed > 0)
-                                    .map(|d| d.projectile_flight_frames(used_skill_id, dist).max(1))
-                                    .unwrap_or(0);
-                                if flight > 0 {
-                                    let hit_radius = sdef
-                                        .map(|d| (d.missle_dmg_range.max(1) * 32) as f64)
-                                        .unwrap_or(64.0)
-                                        .max(48.0);
-                                    npc_projectiles.push(PendingNpcProjectile {
-                                        npc_id: npc.id,
-                                        npc_world: npc.world,
-                                        npc_series: npc.series as i32,
-                                        npc_ar: eff_npc_ar,
-                                        target_acct: acct.clone(),
-                                        skill_id: used_skill_id,
-                                        skill_lv: used_skill_lv,
-                                        start_x: npc.x,
-                                        start_y: npc.y,
-                                        aim_x: role.x,
-                                        aim_y: role.y,
-                                        hit_radius,
-                                        arrive_tick: now + flight,
-                                        is_melee: false,
-                                        uses_ar,
-                                        eval,
-                                        seed,
-                                    });
+                                let is_melee = active_def.map(|d| d.is_melee).unwrap_or(true);
+                                let uses_ar = active_def.map(|d| d.is_use_ar).unwrap_or(true);
+                                npc.next_attack_tick = if matches!(follow_action, FollowAttackAction::CastSkill { .. })
+                                    && (dist > 112.0 || !is_melee)
+                                {
+                                    now + npc.cast_frame.max(npc.attack_frame).max(1)
                                 } else {
-                                    let around = combat_players
-                                        .get(&role.world)
-                                        .map(|ps| around_teammate_count_for_hit(team_leaders, ps, acct, role.x, role.y))
-                                        .unwrap_or(0);
-                                    if let Some(ev) = apply_npc_skill_hit_to_player_with_team(
-                                        now,
-                                        npc.id,
-                                        npc.series as i32,
-                                        eff_npc_ar,
-                                        Some(npc),
-                                        acct,
-                                        role,
-                                        player_tables,
-                                        ground_items,
-                                        next_uid,
-                                        team_leaders,
-                                        &eval,
-                                        is_melee,
-                                        uses_ar,
-                                        seed,
-                                        around,
-                                    ) {
-                                        poison_deaths.push(ev);
+                                    now + npc.attack_frame.max(1)
+                                };
+                                if used_skill_id > 0
+                                    && !crate::player::CharacterStats::is_basic_attack(used_skill_id)
+                                {
+                                    let dx = (role.x - npc.x) as f32;
+                                    let dy = (role.y - npc.y) as f32;
+                                    let angle = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+                                    let dir = ((angle / (std::f32::consts::TAU / 8.0)).round() as i32).rem_euclid(8);
+                                    if use_server_missiles {
+                                        world_ncasts.push((
+                                            npc.world,
+                                            format!(
+                                                "ncast {} {} {} {} {} {} {} {} srv",
+                                                npc.id, used_skill_id, dir, npc.x, npc.y, role.x, role.y, used_skill_lv
+                                            ),
+                                        ));
+                                    } else if dist > 112.0
+                                        || !is_melee
+                                        || matches!(sdef.map(|d| d.skill_style), Some(1))
+                                    {
+                                        world_ncasts.push((
+                                            npc.world,
+                                            format!(
+                                                "ncast {} {} {} {} {} {} {} {}",
+                                                npc.id, used_skill_id, dir, npc.x, npc.y, role.x, role.y, used_skill_lv
+                                            ),
+                                        ));
                                     }
-                                    if role.stats.life <= 0 {
-                                        npc.aggro = None;
+                                }
+                                if use_server_missiles {
+                                    npc_skill_casts
+                                        .as_deref_mut()
+                                        .expect("checked is_some")
+                                        .push(PendingNpcSkillCast {
+                                            npc_id: npc.id,
+                                            npc_world: npc.world,
+                                            npc_series: npc.series as i32,
+                                            npc_min_dmg: npc.min_dmg,
+                                            npc_max_dmg: npc.max_dmg,
+                                            npc_ar: eff_npc_ar,
+                                            target_acct: acct.clone(),
+                                            skill_id: used_skill_id,
+                                            skill_lv: used_skill_lv,
+                                            resolved: resolved_opt.expect("checked is_some"),
+                                            start_x: npc.x,
+                                            start_y: npc.y,
+                                            aim_x: role.x,
+                                            aim_y: role.y,
+                                            uses_ar,
+                                            eval,
+                                            seed,
+                                        });
+                                } else {
+                                    let flight = active_def
+                                        .filter(|d| !is_melee && d.missle_move_kind != 0 && d.missle_speed > 0)
+                                        .map(|d| d.projectile_flight_frames(used_skill_id, dist).max(1))
+                                        .unwrap_or(0);
+                                    if flight > 0 {
+                                        let hit_radius = active_def
+                                            .map(|d| (d.missle_dmg_range.max(1) * 32) as f64)
+                                            .unwrap_or(64.0)
+                                            .max(48.0);
+                                        npc_projectiles.push(PendingNpcProjectile {
+                                            npc_id: npc.id,
+                                            npc_world: npc.world,
+                                            npc_series: npc.series as i32,
+                                            npc_ar: eff_npc_ar,
+                                            target_acct: acct.clone(),
+                                            skill_id: used_skill_id,
+                                            skill_lv: used_skill_lv,
+                                            start_x: npc.x,
+                                            start_y: npc.y,
+                                            aim_x: role.x,
+                                            aim_y: role.y,
+                                            hit_radius,
+                                            arrive_tick: now + flight,
+                                            is_melee: false,
+                                            uses_ar,
+                                            eval,
+                                            seed,
+                                        });
+                                    } else {
+                                        let around = combat_players
+                                            .get(&role.world)
+                                            .map(|ps| around_teammate_count_for_hit(team_leaders, ps, acct, role.x, role.y))
+                                            .unwrap_or(0);
+                                        if let Some(ev) = apply_npc_skill_hit_to_player_with_team(
+                                            now,
+                                            npc.id,
+                                            npc.series as i32,
+                                            eff_npc_ar,
+                                            Some(npc),
+                                            acct,
+                                            role,
+                                            player_tables,
+                                            ground_items,
+                                            next_uid,
+                                            team_leaders,
+                                            &eval,
+                                            is_melee,
+                                            uses_ar,
+                                            seed,
+                                            around,
+                                        ) {
+                                            poison_deaths.push(ev);
+                                        }
+                                        if role.stats.life <= 0 {
+                                            npc.aggro = None;
+                                        }
                                     }
                                 }
                             } else if npc.state == NpcState::Walk {
@@ -3631,6 +3739,15 @@ pub fn tick_npcs_with_skills(
                 npc.x = npc.spawn_x;
                 npc.y = npc.spawn_y;
                 npc.state = NpcState::Stand;
+            }
+        }
+    }
+    for (wid, line) in world_ncasts {
+        for acc in accounts.values_mut() {
+            if let Some(role) = acc.role.as_mut() {
+                if role.world == wid {
+                    role.pending_events.push(line.clone());
+                }
             }
         }
     }

@@ -3573,8 +3573,8 @@ pub fn tick_skill_missiles(
         Without<SkillMissile>,
     >,
 ) {
-    for (skill_id, from_scene, to_scene) in actions.pending_missiles.drain(..) {
-        let lv = stats.skill_level(skill_id);
+    for (skill_id, explicit_lv, from_scene, to_scene) in actions.pending_missiles.drain(..) {
+        let lv = explicit_lv.unwrap_or_else(|| stats.skill_level(skill_id));
         spawn_skill_visuals(
             &mut commands,
             &files,
