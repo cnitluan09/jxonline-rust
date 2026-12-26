@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Đồng bộ nền Thiên Nhẫn theo manifest và vá cục bộ SHXT (#562, #568).
+"""Đồng bộ nền Thiên Nhẫn theo manifest và vá cục bộ SHXT (#562, #567, #568).
 
 Không ghi đè trọn script/global/skills_table.lua hay các nhánh dùng chung với phái khác.
 """
@@ -13,12 +13,59 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync_quest_data
 from sync_quest_data import SyncError, commit_files
+import sync_six_sects_shxt
 import sync_tianren_shxt
 
 MANIFEST = Path(__file__).with_name("tianren_data_manifest.json")
+RECRUITER = "script/global/各派接引弟子/天忍接引弟子.lua"
+SKILLS_TABLE = "script/global/skills_table.lua"
+BOM = b"\xef\xbb\xbf"
+
+
+def patch_recruiter_bytes(content: bytes) -> bytes:
+    """Sửa add_tr(GetLevel()) -> add_tr(10) để nhập môn cấp cao không cấp vượt bậc."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    if b"add_tr(GetLevel())" in body:
+        body, count = re.subn(rb"add_tr\(GetLevel\(\)\)", b"add_tr(10)", body)
+        if count != 1:
+            raise SyncError(f"{RECRUITER}: tìm thấy {count} chỗ add_tr(GetLevel()); không ghi")
+    elif b"add_tr(10)" not in body:
+        raise SyncError(f"{RECRUITER}: không tìm thấy add_tr(GetLevel()) hay add_tr(10); không ghi")
+    return bom + body
+
+
+def patch_skills_table_tr(content: bytes) -> bytes:
+    """Chỉ vá add_tr (bỏ 715/1075/1076) và tbAllSkill.tianren[9]; không chạm phái khác."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    body = sync_six_sects_shxt.patch_function(body, "tr", (361, 362, 391), (715, 1075, 1076))
+
+    block_re = re.compile(
+        rb"(?ms)^(?P<indent>[ \t]+)tianren[ \t]*=[ \t]*\{.*?^(?P=indent)\},?[ \t]*(?:\r?\n|$)"
+    )
+    matches = list(block_re.finditer(body))
+    if len(matches) == 1:
+        block = matches[0]
+
+        def strip_715(m: re.Match[bytes]) -> bytes:
+            cells = m[2].split(b",")
+            if any(not c.strip().isdigit() for c in cells):
+                raise SyncError(f"{SKILLS_TABLE}: tbAllSkill.tianren[9] không hợp lệ")
+            kept = [c for c in cells if int(c) != 715]
+            return m[1] + b",".join(kept) + m[3]
+
+        updated, count = re.subn(rb"(\[9\][ \t]*=[ \t]*\{)([^{}\r\n]*)(\})", strip_715, block[0])
+        if count != 1:
+            raise SyncError(f"{SKILLS_TABLE}: không tìm thấy tbAllSkill.tianren[9]")
+        body = body[:block.start()] + updated + body[block.end():]
+    elif len(matches) > 1:
+        raise SyncError(f"{SKILLS_TABLE}: có nhiều nhánh tbAllSkill.tianren")
+    return bom + body
+
+
 TRNPC01 = "script/中原北区/天忍教/天忍教室外/npc/trnpc01/trnpc01.lua"
 TRNPC03 = "script/中原北区/天忍教/天忍教室外/npc/trnpc03/trnpc03.lua"
-BOM = b"\xef\xbb\xbf"
 
 
 def patch_trnpc01_bytes(content: bytes) -> bytes:
@@ -59,6 +106,8 @@ def patch_trnpc03_bytes(content: bytes) -> bytes:
 
 def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
     targets = [
+        (RECRUITER, patch_recruiter_bytes),
+        (SKILLS_TABLE, patch_skills_table_tr),
         (TRNPC01, patch_trnpc01_bytes),
         (TRNPC03, patch_trnpc03_bytes),
     ]
@@ -90,14 +139,16 @@ def main(argv: list[str] | None = None) -> int:
         ns = parser.parse_args(args)
         try:
             changed = apply_local_patches(ns.server_root, check=ns.check)
+            shxt_changes = sync_tianren_shxt.sync(ns.server_root, check=ns.check)
         except (OSError, ValueError, SyncError) as error:
             print(f"LỖI: {error}")
             return 1
-        for rel in changed:
+        all_changes = list(dict.fromkeys([*changed, *shxt_changes]))
+        for rel in all_changes:
             print(("Cần vá: " if ns.check else "Đã vá: ") + rel)
-        if not changed:
+        if not all_changes:
             print("0 file cần vá.")
-        return 1 if (ns.check and changed) else 0
+        return 1 if (ns.check and all_changes) else 0
 
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--output", type=Path, default=Path("data"))
@@ -106,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Kiểm tra trước sync_tianren_shxt nếu skills_table.lua có sẵn ở đích.
     server_root = known.output / "server"
-    skills_table = server_root / "script/global/skills_table.lua"
+    skills_table = server_root / SKILLS_TABLE
     if skills_table.is_file():
         try:
             sync_tianren_shxt.sync(server_root, check=True)

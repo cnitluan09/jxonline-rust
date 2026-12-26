@@ -1002,11 +1002,12 @@ pub enum MissionOp {
     StopTimer { world_id: i32, mission_id: u32, timer_id: u32 },
     SetV { world_id: i32, mission_id: u32, idx: usize, val: i32 },
     SetS { world_id: i32, mission_id: u32, idx: i32, val: String },
-    AddPlayer { world_id: i32, mission_id: u32, group: u8 },
-    DelPlayer { world_id: i32, mission_id: u32, group: u8 },
+    AddPlayer { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
+    DelPlayer { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
+    Join { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
     MsgAll { world_id: i32, mission_id: u32, msg: String },
     MsgGroup { world_id: i32, mission_id: u32, group: u8, msg: String },
-    MsgPlayer { world_id: i32, mission_id: u32, msg: String },
+    MsgPlayer { world_id: i32, mission_id: u32, player_id: u32, msg: String },
     SetParam { world_id: i32, mission_id: u32, msd_idx: usize, param_idx: i32, val: i32 },
 }
 
@@ -1245,6 +1246,21 @@ impl<'a> ScriptCtx<'a> {
     pub(super) unsafe fn cur_world(&self, l: *mut c_void) -> i32 {
         self.cur_player(l).unwrap_or_else(|| self.caller_view()).world
     }
+
+    /// `GetSubWorldIndex` (`0x0811d050`): reads Lua global `SubWorld` if set to a
+    /// positive integer; otherwise falls back to the active player's world.
+    pub(super) unsafe fn cur_mission_world(&self, l: *mut c_void) -> i32 {
+        let lib = self.lib;
+        let ty = (lib.getglobal)(l, c"SubWorld".as_ptr());
+        let mut isnum = 0;
+        let val = (lib.tointegerx)(l, -1, &mut isnum) as i32;
+        (lib.settop)(l, -2);
+        if ty != 0 && isnum != 0 && val > 0 {
+            val
+        } else {
+            self.cur_world(l)
+        }
+    }
 }
 
 unsafe fn get_ctx<'a>(l: *mut c_void) -> Option<&'a mut ScriptCtx<'a>> {
@@ -1435,6 +1451,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetPMParam", cb_get_pm_param),
         ("SetPMParam", cb_set_pm_param),
         ("GetNextPlayer", cb_get_next_player),
+        ("JoinMission", cb_join_mission),
         ("PIdx2MSDIdx", cb_pidx2msdidx),
         ("MSDIdx2PIdx", cb_msdidx2pidx),
         ("Msg2MSAll", cb_msg2ms_all),
@@ -1675,6 +1692,7 @@ pub fn run_script_multi(
             caller,
             other_players,
             reload_script,
+            None,
         )
     })
 }
@@ -1708,8 +1726,69 @@ fn run_loaded_script(
         player,
         HashMap::new(),
         reload_script,
+        None,
     )
     .map(|m| m.caller)
+}
+
+/// Runs a mission callback (`OnLeave`, `JoinMission`, etc.) with Lua global
+/// `SubWorld = mission_world` (matching `KMission::ExecuteScript` at `0x08204240`
+/// / `0x082042f0`), without overwriting `player.world`.
+/// Passing `args` invokes `func_name(args[0], args[1], ...)` so `JoinMission`
+/// receives both `(RoleIndex, camp)` (`0x08146190`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_script_in_subworld(
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    func_name: &str,
+    mission_world: i32,
+    args: &[i64],
+    player_id: u32,
+    player: &mut ScriptPlayerView,
+) -> Result<ScriptOutcome, String> {
+    let call_expr = if args.is_empty() {
+        func_name.to_string()
+    } else {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{func_name}({joined})")
+    };
+    let code = root
+        .read_text(script_vpath)
+        .map_err(|e| format!("read {script_vpath}: {e}"))?;
+    let key = script_cache_key(script_vpath);
+    SCRIPT_VMS.with(|vms| {
+        let mut map = vms.borrow_mut();
+        let existed = map.contains_key(&key);
+        if !existed {
+            let st = LuaState::new()?;
+            register_jx_api(&st);
+            map.insert(key.clone(), st);
+        }
+        let st = map.get(&key).expect("script vm");
+        let reload_script = !existed;
+        run_loaded_script_multi(
+            st,
+            root,
+            tables,
+            loaded_worlds,
+            script_vpath,
+            &code,
+            &call_expr,
+            0,
+            player_id,
+            player,
+            HashMap::new(),
+            reload_script,
+            Some(mission_world),
+        )
+        .map(|m| m.caller)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1726,10 +1805,13 @@ fn run_loaded_script_multi(
     caller: &mut ScriptPlayerView,
     other_players: HashMap<u32, ScriptPlayerView>,
     reload_script: bool,
+    subworld_override: Option<i32>,
 ) -> Result<MultiScriptOutcome, String> {
     let caller_pid = if caller_pid > 0 { caller_pid } else { 1 };
     let player_world = caller.world;
-    let subworld_id = if loaded_worlds.contains_key(&player_world) {
+    let subworld_id = if let Some(sw) = subworld_override {
+        sw
+    } else if loaded_worlds.contains_key(&player_world) {
         player_world
     } else {
         0
