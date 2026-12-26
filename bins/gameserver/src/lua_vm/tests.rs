@@ -46,6 +46,7 @@ mod emei;
 mod kunlun;
 mod kunlun_disciple;
 mod six_sects;
+mod tianren;
 mod tianwang;
 mod tianwang_disciple;
 

@@ -88,7 +88,12 @@ class TianrenManifestTests(unittest.TestCase):
             client, server, out = (Path(tmp) / p for p in ("client", "server", "out"))
 
             for rel in manifest["scripts"]:
-                self._put(server, rel, b"function main() end\n")
+                content = (
+                    b"function yes() add_tr(GetLevel()) end\n"
+                    if rel == sync_tianren.RECRUITER
+                    else b"function main() end\n"
+                )
+                self._put(server, rel, content)
             for folder in manifest["maps"].values():
                 self._put(client, f"maps/{folder}.wor", b"[MAIN]\nrect=1,2,3,4\n")
                 self._put(client, f"maps/{folder}/v_001/002_region_c.dat", struct.pack("<III", 1, 0, 0))
@@ -97,7 +102,19 @@ class TianrenManifestTests(unittest.TestCase):
             shared_skills = self._put(
                 out,
                 "server/script/global/skills_table.lua",
-                b"function add_tr(lvl)\n\tif HaveMagic(715) <= 0 then AddMagic(715, 20) end\nend\n",
+                (
+                    b"function add_tr(lvl)\n"
+                    b"\tif HaveMagic(361) <= 0 then AddMagic(361, 20) end\n"
+                    b"\tif HaveMagic(362) <= 0 then AddMagic(362, 20) end\n"
+                    b"\tif HaveMagic(391) <= 0 then AddMagic(391) end\n"
+                    b"\tif HaveMagic(715) <= 0 then AddMagic(715, 20) end\n"
+                    b"\tif HaveMagic(1075) <= 0 then AddMagic(1075, 20) end\n"
+                    b"\tif HaveMagic(1076) <= 0 then AddMagic(1076, 20) end\n"
+                    b"end\n"
+                    b"function add_gb(lvl)\n"
+                    b"\tif HaveMagic(714) <= 0 then AddMagic(714, 20) end\n"
+                    b"end\n"
+                ),
             )
             trnpc08 = self._put(
                 out,
@@ -116,8 +133,13 @@ class TianrenManifestTests(unittest.TestCase):
             )
 
             self.assertEqual(sync_tianren.main([str(client), str(server), "--output", str(out)]), 0)
-            self.assertNotIn(b"715", shared_skills.read_bytes())
-            self.assertIn(b"function add_tr(lvl)", shared_skills.read_bytes())
+            skills_after = shared_skills.read_bytes()
+            self.assertNotIn(b"715", skills_after)
+            self.assertNotIn(b"1075", skills_after)
+            self.assertNotIn(b"1076", skills_after)
+            self.assertIn(b"AddMagic(361, 20)", skills_after)
+            self.assertIn(b"AddMagic(714, 20)", skills_after)
+            self.assertIn(b"function add_tr(lvl)", skills_after)
             self.assertIn(b"1003", trnpc08.read_bytes())
             self.assertIn(b"GetTask(38)", beggar.read_bytes())
             self.assertIn(b"GetTask(30)", liu.read_bytes())
@@ -138,6 +160,42 @@ class TianrenManifestTests(unittest.TestCase):
             self.assertEqual(sync_tianren.main([str(client), str(server), "--output", str(out)]), 1)
             self.assertEqual(registry.read_bytes(), before)
             self.assertFalse((out / "server/script").exists())
+
+
+    def test_patch_only_updates_recruiter_and_add_tr_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "server"
+            recruiter = self._put(root, sync_tianren.RECRUITER, b"\xef\xbb\xbfadd_tr(GetLevel())\r\n")
+            skills = self._put(
+                root,
+                sync_tianren.SKILLS_TABLE,
+                (
+                    b"\xef\xbb\xbf"
+                    b"function add_tr(lvl)\r\n"
+                    b"\tif (HaveMagic(361) <= 0) then AddMagic(361,20) end\r\n"
+                    b"\tif (HaveMagic(362) <= 0) then AddMagic(362,20) end\r\n"
+                    b"\tif (HaveMagic(391) <= 0) then AddMagic(391) end\r\n"
+                    b"\tif (HaveMagic(715) <= 0) then AddMagic(715,20) end\r\n"
+                    b"\tif (HaveMagic(1075) <= 0) then AddMagic(1075,20) end\r\n"
+                    b"\tif (HaveMagic(1076) <= 0) then AddMagic(1076,20) end\r\n"
+                    b"end\r\n"
+                    b"function add_other(lvl)\r\n"
+                    b"\tif (HaveMagic(1075) <= 0) then AddMagic(1075,20) end\r\n"
+                    b"end\r\n"
+                ),
+            )
+            self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 1)
+            self.assertEqual(sync_tianren.main(["--patch-only", str(root)]), 0)
+            self.assertEqual(recruiter.read_bytes(), b"\xef\xbb\xbfadd_tr(10)\r\n")
+            text = skills.read_bytes()
+            self.assertTrue(text.startswith(b"\xef\xbb\xbf"))
+            self.assertIn(b"AddMagic(361,20)", text)
+            tr_part, other_part = text.split(b"function add_other")
+            self.assertNotIn(b"715", tr_part)
+            self.assertNotIn(b"1075", tr_part)
+            self.assertNotIn(b"1076", tr_part)
+            self.assertIn(b"1075", other_part)
+            self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 0)
 
 
 if __name__ == "__main__":
