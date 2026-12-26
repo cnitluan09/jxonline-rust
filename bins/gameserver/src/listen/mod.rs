@@ -1343,11 +1343,28 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     }
     crate::trade::close_for_player(world, acct_name, "disconnected");
     crate::team::leave_party(world, acct_name);
-    world
+    let left_missions = world
         .missions
         .lock()
         .expect("missions")
         .remove_player_everywhere(acct_name);
+    if !left_missions.is_empty() {
+        let now = world.frames.load(Ordering::Relaxed);
+        let pid = crate::team::fnv1a(acct_name);
+        for (wid, script) in left_missions {
+            commands::run_mission_player_hook(
+                world,
+                wid,
+                &script,
+                "OnLeave",
+                acct_name,
+                pid,
+                &[pid as i64],
+                now,
+                0,
+            );
+        }
+    }
     let (data, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {

@@ -1666,3 +1666,20 @@ Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `d
 | `KPlayerChat::MakeMate` / `DismissMate` | `0x081dea60` / `0x081de9c0` | Gửi gói relay `(7, 7, 1, "PR_Mate\n", n1, n2)` và `(7, 10, n1, n2, "PR_Mate\n")` đồng bộ quan hệ phối ngẫu (kể cả khi một bên offline). | `ScriptOutcome::dismissed_offline_mates` + `World::pending_dismiss_mates` (xóa `mate_name` khi phối ngẫu đăng nhập lại). **Giới hạn hiện tại:** `pending_dismiss_mates` chỉ lưu in-memory; nếu server khởi động lại trước khi phối ngẫu offline đăng nhập lại (khi dùng Goddess), thay đổi phía người offline sẽ chưa tự áp dụng lại cho tới khi persist qua Goddess/relay. |
 | `LuaGetCurServerTime` (`GetCurServerTime`) | `0x0811ade0` | Trả Unix timestamp hiện tại tính bằng giây (`time(NULL)`). | `lua_vm/api/player.rs` (`cb_get_cur_server_time`) |
 | `LuaGetTempTaskValue` (`GetTaskTemp`) | `0x081303f0` | Đọc `lua_tonumber(L, lua_gettop(L))` (đối số **cuối cùng** trên stack, khớp cách `月老.lua` gọi `OtherPlayer(His_ID, GetTaskTemp, 0, 5)`). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |
+
+---
+
+## Phần 27 - Hàm Lua mission: `SubWorld`, nhắm đúng người chơi, đọc lại ngay và `OnLeave` (`#368`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y` và `re/dump/lua_functions.txt`:
+
+| Hàm / C++ | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `GetSubWorldIndex` | `0x0811d050` | Đọc global `SubWorld` làm map mục tiêu của mission | `ScriptCtx::cur_mission_world(l)` (`lua_vm/mod.rs`), rơi về `cur_world(l)` nếu `SubWorld` nil |
+| `KMission::ExecuteScript` | `0x08204420`, `0x08204240`, `0x082042f0` | Đặt global `SubWorld = world_id` (không ghi đè map của nhân vật) và truyền tham số `"dd"` cho `JoinMission(RoleIndex, camp)` / `"d"` cho `OnLeave(RoleIndex)` | `run_script_in_subworld` (`lua_vm/mod.rs`), `run_mission_player_hook` (`listen/commands.rs`) |
+| `AddMSPlayer` | `0x08147bd0` | Nhận `(mission, group)` hoặc `(mission, player_id, group)` | `cb_add_ms_player` (`lua_vm/api/mission.rs`), cập nhật snapshot ngay để đọc lại trong cùng lần chạy |
+| `DelMSPlayer` | `0x08147790` | Nhận `(mission, group)` hoặc `(mission, player_id, group)`; gọi `OnLeave(RoleIndex)` trong script mission | `cb_del_ms_player`, `MissionOp::DelPlayer` -> `run_mission_player_hook(..., "OnLeave", ...)` |
+| `Msg2MSPlayer` | `0x08146ac0` | **Lưu ý khác biệt:** bản gốc đọc tham số 3 và so với `m_nGroup` tại offset `+0xc4`; riêng `#368` chủ đích chỉnh sang nhắm theo `player_id` | `cb_msg2ms_player`, `MissionOp::MsgPlayer { player_id, .. }` |
+| `JoinMission` (`LuaPlayerJoinMission`) | `0x08146190` | Gọi `KMission::ExecuteScript(..., "JoinMission", nPlayerIndex, nCamp)` (2 tham số `(RoleIndex, camp)`) | `cb_join_mission`, `MissionOp::Join` -> `run_mission_player_hook(..., "JoinMission", &[pid, group], ...)` |
+| `GetMSIdxGroup` | `0x08145f10` | Trả về nhóm của thành viên theo `MSDIdx` (`0` nếu không có) | `cb_get_ms_idx_group` |
+| `KPlayerSet::PrepareRemove` / `PrepareLoginFailed` / `KNpc::ChangeWorld` | `0x080dcb90`, `0x080df080`, `0x0809a510` | Khi thoát game hoặc đổi map, duyệt `SubWorld[map].m_MissionArray`, xóa người chơi và gọi `OnLeave(nIndex)` | `MissionManager::remove_player_everywhere` / `remove_player_in_world`, `disconnect_session` (`listen/mod.rs`), `trigger_mission_on_leave_world` (`listen/commands.rs`) |
