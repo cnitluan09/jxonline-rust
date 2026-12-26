@@ -373,6 +373,173 @@ impl ScenarioWorld {
 }
 
 
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_boss_gold_ai_movement_586() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("AI di chuyển của Boss Hoàng Kim 562 (#586)");
+
+    sc.spawn_player(PlayerCfg {
+        acct: "p_boss",
+        name: "Hero",
+        faction: "天忍教",
+        series: 3,
+        camp: 1,
+        pk_mode: 0,
+        pk_value: 0,
+        fight_state: 1,
+        x: 51_200,
+        y: 102_400,
+        life: 100_000,
+        mana: 10_000,
+        weapon_particular: None,
+        team_id: 0,
+        level: 95,
+        skills: Vec::new(),
+    });
+    let p = "p_boss".to_string();
+
+    let root = sc.world.root.lock().unwrap();
+    let npc_templates = crate::combat::NpcTemplateTable::load(&root);
+    let mut boss = crate::combat::build_npc_from_template(
+        &root,
+        &npc_templates,
+        900_001,
+        53,
+        562,
+        95,
+        51_280,
+        102_400,
+        "Đạo Thanh Chân Nhân".into(),
+        1,
+    )
+    .expect("template 562 Đạo Thanh Chân Nhân");
+    boss.spawn_x = 51_200;
+    boss.spawn_y = 102_400;
+    boss.aggro = Some(p.clone());
+
+    let mut npcs = vec![boss];
+    let mut projs = Vec::new();
+    let mut ground = Vec::new();
+    let next_uid = AtomicU32::new(1);
+    let leaders = HashMap::new();
+    let mut obs = HashMap::new();
+    for rx in 98..=102 {
+        for ry in 98..=102 {
+            obs.insert((53, rx, ry), Box::new([0u8; 16 * 32]));
+        }
+    }
+    let safe = HashMap::new();
+    let gold = crate::combat::NpcGoldTemplateTable::default();
+
+    let mut prev_target: Option<(i32, i32)> = None;
+    let mut flips = 0usize;
+    let mut same_target_streak = 0usize;
+    let mut max_streak = 0usize;
+    let mut committed_ticks = 0usize;
+    for t in 1..=90u64 {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        crate::combat::tick_npcs_with_skills(
+            t,
+            Some(&root),
+            &mut projs,
+            &mut accounts,
+            &mut npcs,
+            &gold,
+            &sc.world.player_tables,
+            &mut ground,
+            &next_uid,
+            &obs,
+            &safe,
+            &leaders,
+        );
+        drop(accounts);
+        let cur = npcs[0].patrol_target;
+        if let Some(pt) = cur {
+            committed_ticks += 1;
+            if prev_target == Some(pt) {
+                same_target_streak += 1;
+            } else {
+                if prev_target.is_some() {
+                    flips += 1;
+                }
+                same_target_streak = 1;
+                prev_target = Some(pt);
+            }
+            max_streak = max_streak.max(same_target_streak);
+        } else {
+            prev_target = None;
+            same_target_streak = 0;
+        }
+    }
+
+    let player_hp_after = sc
+        .world
+        .accounts
+        .lock()
+        .unwrap()
+        .get(&p)
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .life;
+    report.record(
+        "Boss 562 giữ mục tiêu CommonAction (không random lại mỗi tick)",
+        "committed_ticks == 0 || max_streak >= 2",
+        format!("committed_ticks={committed_ticks}, max_streak={max_streak}, flips={flips}"),
+        committed_ticks == 0 || max_streak >= 2,
+        "",
+    );
+    report.record(
+        "Boss 562 vẫn gây sát thương cho người chơi",
+        "HP < 100000",
+        format!("HP={player_hp_after}"),
+        player_hp_after < 100_000,
+        "",
+    );
+
+    // Close-range reposition check (`dist == 0` -> `KeepAttackRange` steps away).
+    npcs[0].patrol_target = None;
+    npcs[0].x = 51_200;
+    npcs[0].y = 102_400;
+    npcs[0].next_attack_tick = 0;
+    npcs[0].state = crate::combat::NpcState::Stand;
+    npcs[0].skills = [(1, 1), (0, 0), (0, 0), (0, 0)];
+    npcs[0].ai_params = [0, 100, 0, 0, 0, 0, 0, 0, 0];
+    {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        crate::combat::tick_npcs_with_skills(
+            100,
+            Some(&root),
+            &mut projs,
+            &mut accounts,
+            &mut npcs,
+            &gold,
+            &sc.world.player_tables,
+            &mut ground,
+            &next_uid,
+            &obs,
+            &safe,
+            &leaders,
+        );
+    }
+    let moved_dist = crate::combat::scene_dist(npcs[0].x, npcs[0].y, 51_200, 102_400);
+    report.record(
+        "Boss đứng trùng ô (dist=0) lùi ra theo KeepAttackRange",
+        "dist > 0 && state == Walk",
+        format!("dist={moved_dist:.1}, state={:?}", npcs[0].state),
+        moved_dist > 0.0 && npcs[0].state == crate::combat::NpcState::Walk,
+        "",
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
 mod cuiyan;
 mod pvp;
 mod tianren;
