@@ -1,4 +1,4 @@
-//! Embedded Lua 5.4 runtime (loaded at runtime from `liblua5.4.so.0` via `libloading`)
+//! Embedded Lua 5.4 runtime (statically linked via `lua-src`, no runtime `liblua5.4` needed)
 //! for executing `data/server/script/` NPC level formulas and NPC dialog/faction scripts.
 
 use std::cell::RefCell;
@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use jx_data::DataRoot;
-use libloading::{Library, Symbol};
 
 use crate::player::{CharacterStats, PlayerTables, StatKind};
 
@@ -297,8 +296,59 @@ unsafe extern "C" fn lua_guard_hook(l: *mut c_void, _ar: *mut c_void) {
     }
 }
 
+extern "C" {
+    fn luaL_newstate() -> *mut c_void;
+    fn lua_close(l: *mut c_void);
+    fn luaL_openlibs(l: *mut c_void);
+    fn luaL_loadbufferx(
+        l: *mut c_void,
+        buff: *const c_char,
+        sz: usize,
+        name: *const c_char,
+        mode: *const c_char,
+    ) -> c_int;
+    fn lua_pcallk(
+        l: *mut c_void,
+        nargs: c_int,
+        nresults: c_int,
+        errfunc: c_int,
+        ctx: isize,
+        k: *const c_void,
+    ) -> c_int;
+    fn lua_getglobal(l: *mut c_void, name: *const c_char) -> c_int;
+    fn lua_setglobal(l: *mut c_void, name: *const c_char);
+    fn lua_pushcclosure(l: *mut c_void, f: unsafe extern "C" fn(*mut c_void) -> c_int, n: c_int);
+    fn lua_pushlstring(l: *mut c_void, s: *const c_char, len: usize) -> *const c_char;
+    fn lua_pushinteger(l: *mut c_void, n: i64);
+    fn lua_pushnumber(l: *mut c_void, n: f64);
+    fn lua_pushnil(l: *mut c_void);
+    fn lua_pushlightuserdata(l: *mut c_void, p: *mut c_void);
+    fn lua_touserdata(l: *mut c_void, idx: c_int) -> *mut c_void;
+    fn lua_tolstring(l: *mut c_void, idx: c_int, len: *mut usize) -> *const c_char;
+    fn lua_tointegerx(l: *mut c_void, idx: c_int, isnum: *mut c_int) -> i64;
+    fn lua_tonumberx(l: *mut c_void, idx: c_int, isnum: *mut c_int) -> f64;
+    fn lua_type(l: *mut c_void, idx: c_int) -> c_int;
+    fn lua_gettop(l: *mut c_void) -> c_int;
+    fn lua_settop(l: *mut c_void, idx: c_int);
+    fn lua_geti(l: *mut c_void, idx: c_int, n: i64) -> c_int;
+    fn lua_createtable(l: *mut c_void, narr: c_int, nrec: c_int);
+    fn lua_seti(l: *mut c_void, idx: c_int, n: i64);
+    fn lua_rawlen(l: *mut c_void, idx: c_int) -> usize;
+    fn lua_sethook(
+        l: *mut c_void,
+        func: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+        mask: c_int,
+        count: c_int,
+    );
+    fn lua_error(l: *mut c_void) -> c_int;
+    fn lua_gc(l: *mut c_void, what: c_int, ...) -> c_int;
+}
+
+unsafe extern "C" fn lua_gc_wrapper(l: *mut c_void, what: c_int, data: c_int) -> c_int {
+    lua_gc(l, what, data)
+}
+
 struct LuaLib {
-    _lib: &'static Library,
     newstate: FnNewState,
     close: FnClose,
     openlibs: FnOpenLibs,
@@ -331,92 +381,38 @@ struct LuaLib {
 unsafe impl Send for LuaLib {}
 unsafe impl Sync for LuaLib {}
 
-static LUA_LIB: OnceLock<Result<LuaLib, String>> = OnceLock::new();
+static LUA_LIB: OnceLock<LuaLib> = OnceLock::new();
 
 fn lua_lib() -> Result<&'static LuaLib, String> {
-    LUA_LIB
-        .get_or_init(|| unsafe {
-            let mut candidates: Vec<String> = Vec::new();
-            if let Ok(custom) = std::env::var("JX_LUA_LIB") {
-                if !custom.is_empty() {
-                    candidates.push(custom);
-                }
-            }
-            #[cfg(target_os = "macos")]
-            candidates.extend(
-                [
-                    "liblua.5.4.dylib",
-                    "liblua5.4.dylib",
-                    "/opt/homebrew/opt/lua@5.4/lib/liblua.5.4.dylib",
-                    "/opt/homebrew/lib/liblua.5.4.dylib",
-                    "/usr/local/opt/lua@5.4/lib/liblua.5.4.dylib",
-                    "/usr/local/lib/liblua.5.4.dylib",
-                ]
-                .into_iter()
-                .map(String::from),
-            );
-            #[cfg(windows)]
-            candidates.extend(["lua54.dll", "lua5.4.dll"].into_iter().map(String::from));
-            #[cfg(not(any(target_os = "macos", windows)))]
-            candidates.extend(
-                ["liblua5.4.so.0", "liblua5.4.so", "liblua.so.5.4"]
-                    .into_iter()
-                    .map(String::from),
-            );
-            let mut opened = None;
-            let mut last_err = String::new();
-            for name in &candidates {
-                match Library::new(name) {
-                    Ok(lib) => {
-                        opened = Some(lib);
-                        break;
-                    }
-                    Err(e) => last_err = format!("{name}: {e}"),
-                }
-            }
-            let lib = opened.ok_or_else(|| format!("cannot load Lua 5.4 shared library ({last_err})"))?;
-            let lib_ref: &'static Library = Box::leak(Box::new(lib));
-            macro_rules! sym {
-                ($name:literal) => {{
-                    let s: Symbol<_> = lib_ref
-                        .get($name)
-                        .map_err(|e| format!("missing symbol {}: {e}", std::str::from_utf8($name).unwrap_or("?")))?;
-                    *s
-                }};
-            }
-            Ok(LuaLib {
-                _lib: lib_ref,
-                newstate: sym!(b"luaL_newstate\0"),
-                close: sym!(b"lua_close\0"),
-                openlibs: sym!(b"luaL_openlibs\0"),
-                loadbufferx: sym!(b"luaL_loadbufferx\0"),
-                pcallk: sym!(b"lua_pcallk\0"),
-                getglobal: sym!(b"lua_getglobal\0"),
-                setglobal: sym!(b"lua_setglobal\0"),
-                pushcclosure: sym!(b"lua_pushcclosure\0"),
-                pushlstring: sym!(b"lua_pushlstring\0"),
-                pushinteger: sym!(b"lua_pushinteger\0"),
-                pushnumber: sym!(b"lua_pushnumber\0"),
-                pushnil: sym!(b"lua_pushnil\0"),
-                pushlightuserdata: sym!(b"lua_pushlightuserdata\0"),
-                touserdata: sym!(b"lua_touserdata\0"),
-                tolstring: sym!(b"lua_tolstring\0"),
-                tointegerx: sym!(b"lua_tointegerx\0"),
-                tonumberx: sym!(b"lua_tonumberx\0"),
-                lua_type: sym!(b"lua_type\0"),
-                gettop: sym!(b"lua_gettop\0"),
-                settop: sym!(b"lua_settop\0"),
-                geti: sym!(b"lua_geti\0"),
-                createtable: sym!(b"lua_createtable\0"),
-                seti: sym!(b"lua_seti\0"),
-                rawlen: sym!(b"lua_rawlen\0"),
-                sethook: sym!(b"lua_sethook\0"),
-                error: sym!(b"lua_error\0"),
-                gc: sym!(b"lua_gc\0"),
-            })
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    Ok(LUA_LIB.get_or_init(|| LuaLib {
+        newstate: luaL_newstate,
+        close: lua_close,
+        openlibs: luaL_openlibs,
+        loadbufferx: luaL_loadbufferx,
+        pcallk: lua_pcallk,
+        getglobal: lua_getglobal,
+        setglobal: lua_setglobal,
+        pushcclosure: lua_pushcclosure,
+        pushlstring: lua_pushlstring,
+        pushinteger: lua_pushinteger,
+        pushnumber: lua_pushnumber,
+        pushnil: lua_pushnil,
+        pushlightuserdata: lua_pushlightuserdata,
+        touserdata: lua_touserdata,
+        tolstring: lua_tolstring,
+        tointegerx: lua_tointegerx,
+        tonumberx: lua_tonumberx,
+        lua_type,
+        gettop: lua_gettop,
+        settop: lua_settop,
+        geti: lua_geti,
+        createtable: lua_createtable,
+        seti: lua_seti,
+        rawlen: lua_rawlen,
+        sethook: lua_sethook,
+        error: lua_error,
+        gc: lua_gc_wrapper,
+    }))
 }
 
 /// Lua 4 iterates tables with `for k, v in t`. Lua 5.4 treats `t` as an iterator
