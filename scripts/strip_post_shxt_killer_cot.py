@@ -27,20 +27,22 @@ STRIP_TAG = "-- [stripped post-SHXT] "
 
 
 def _comment_line(line: str) -> str:
-    if line.lstrip().startswith(STRIP_TAG):
-        return line
-    indent_len = len(line) - len(line.lstrip(" \t"))
-    return f"{line[:indent_len]}{STRIP_TAG}{line[indent_len:]}"
+    stripped = line.lstrip("\ufeff")
+    if stripped.lstrip().startswith(STRIP_TAG):
+        return stripped
+    indent_len = len(stripped) - len(stripped.lstrip(" \t"))
+    return f"{stripped[:indent_len]}{STRIP_TAG}{stripped[indent_len:]}"
 
 
 def _comment_matching_lines(text: str, patterns: tuple[str, ...]) -> str:
     compiled = tuple(re.compile(p) for p in patterns)
     out: list[str] = []
     for line in text.split("\n"):
-        if not line.lstrip().startswith("--") and any(rx.search(line) for rx in compiled):
-            out.append(_comment_line(line))
+        bare = line.lstrip("\ufeff")
+        if not bare.lstrip().startswith("--") and any(rx.search(bare) for rx in compiled):
+            out.append(_comment_line(bare))
         else:
-            out.append(line)
+            out.append(bare)
     return "\n".join(out)
 
 
@@ -204,10 +206,11 @@ def clean_dragonboat_main(text: str) -> str:
                 "COT_MIN_TEAM_SIZE = 4\n"
                 "COT_DAILY_LIMIT = 2\n"
             )
-            s = s.replace(
-                'Include("\\script\\missions\\challengeoftime\\include.lua")\n',
-                'Include("\\script\\missions\\challengeoftime\\include.lua")\n' + header,
-                1,
+            s = re.sub(
+                r'(Include\("\\{1,2}script\\{1,2}missions\\{1,2}challengeoftime\\{1,2}include\.lua"\)[ \t]*\n)',
+                lambda m: m.group(1) + header,
+                s,
+                count=1,
             )
         s = s.replace("SoNguoiThapNhatThamGiaVuotAi", "COT_MIN_TEAM_SIZE")
         s = s.replace("SoLanVuotAiTrongNgay", "COT_DAILY_LIMIT")
@@ -339,6 +342,12 @@ def clean_npc_death(text: str) -> str:
             '',
             s,
         )
+        # Drop dead post-SHXT batch award table left after removing VARV_BATCH_MODEL block.
+        s = re.sub(
+            r'local tbAward_batch\s*=\s*\n\{[^}]*\}\n+',
+            '',
+            s,
+        )
         return s
 
     return _with_lf(text, _apply)
@@ -363,7 +372,7 @@ def run(repo_root: Path, check_only: bool = False) -> list[str]:
         path = data_server / rel
         if not path.exists():
             raise FileNotFoundError(f"missing {path}")
-        old = path.read_text(encoding="utf-8")
+        old = path.read_text(encoding="utf-8-sig")
         new = fn(old)
         if new != old:
             changed.append(rel)

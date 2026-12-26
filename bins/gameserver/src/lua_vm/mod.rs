@@ -1004,6 +1004,7 @@ pub enum MissionOp {
     MsgAll { world_id: i32, mission_id: u32, msg: String },
     MsgGroup { world_id: i32, mission_id: u32, group: u8, msg: String },
     MsgPlayer { world_id: i32, mission_id: u32, msg: String },
+    SetParam { world_id: i32, mission_id: u32, msd_idx: usize, param_idx: i32, val: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1021,6 +1022,7 @@ pub enum NpcOp {
     RevivalAll { world_id: i32 },
     SetCurCamp { npc_id: u32, camp: i32 },
     SetScript { npc_id: u32, script: String },
+    Hide { world_id: i32, name: String, frames: u64 },
 }
 
 /// Read-only mission snapshot supplied to Lua callbacks during script execution.
@@ -1032,6 +1034,8 @@ pub struct MissionSnapshot {
     pub strings: HashMap<i32, String>,
     /// `(1-based_msd_idx, player_id_fnv1a, group)`.
     pub members: Vec<(usize, u32, u8)>,
+    /// `1-based_msd_idx -> (param1, param2)` for `GetPMParam` (`0x08148380`).
+    pub member_params: HashMap<usize, (i32, i32)>,
     /// `(timer_id, rest_frames)`.
     pub timers: Vec<(u32, u64)>,
 }
@@ -1297,12 +1301,14 @@ fn register_jx_api(st: &LuaState) {
         ("IsDisabledTeam", cb_is_disabled_team),
         ("DisabledUseHeart", cb_noop_zero),
         ("DisabledStall", cb_noop_zero),
-        ("SetPunish", cb_noop_zero),
+        ("SetPunish", cb_set_punish),
         ("SetLogoutRV", cb_set_logout_rv),
         ("SetPKFlag", cb_noop_zero),
-        ("ForbidChangePK", cb_noop_zero),
+        ("ForbidChangePK", cb_forbid_change_pk),
+        ("SetCreateTeam", cb_set_create_team),
         ("AskClientForNumber", cb_ask_client_for_number),
         ("GetPlayerRev", cb_get_player_rev),
+        ("AddLeadExp", cb_add_lead_exp),
         ("GetItemCountEx", cb_get_item_count_ex),
         ("DelItemEx", cb_del_item_ex),
         ("CalcItemCount", cb_calc_item_count),
@@ -1367,6 +1373,8 @@ fn register_jx_api(st: &LuaState) {
         ("AddNpc", cb_add_npc),
         ("DelNpc", cb_del_npc),
         ("RevivalAllNpc", cb_revival_all_npc),
+        ("HideNpc", cb_hide_npc),
+        ("NpcIdx2PIdx", cb_npc_idx2pidx),
         ("SetNpcCurCamp", cb_set_npc_cur_camp),
         ("SetNpcScript", cb_set_npc_script),
         ("OpenMission", cb_open_mission),
@@ -1382,6 +1390,9 @@ fn register_jx_api(st: &LuaState) {
         ("AddMSPlayer", cb_add_ms_player),
         ("DelMSPlayer", cb_del_ms_player),
         ("GetMSPlayerCount", cb_get_ms_player_count),
+        ("GetMSIdxGroup", cb_get_ms_idx_group),
+        ("GetPMParam", cb_get_pm_param),
+        ("SetPMParam", cb_set_pm_param),
         ("GetNextPlayer", cb_get_next_player),
         ("PIdx2MSDIdx", cb_pidx2msdidx),
         ("MSDIdx2PIdx", cb_msdidx2pidx),
@@ -1390,7 +1401,10 @@ fn register_jx_api(st: &LuaState) {
         ("Msg2MSPlayer", cb_msg2ms_player),
         ("SetPropState", cb_noop_zero),
         ("IncludeLib", cb_noop_zero),
+        ("IL", cb_noop_zero),
         ("IncludeForRegionVer", cb_noop_zero),
+        ("ST_GetTransLifeCount", cb_noop_zero),
+        ("Ladder_NewLadder", cb_noop_zero),
         ("GetMasterTaskState", cb_noop_zero),
         ("IsArenaBegin", cb_noop_zero),
         ("BT_LeaveBattle", cb_noop_zero),
@@ -1708,6 +1722,10 @@ fn run_loaded_script_multi(
         // Mirrors `SetPlayerIndex(L, caller_pid)` (`0x08115910`): matches `GetTeamMember(n)`.
         (st.lib.pushinteger)(st.ptr, caller_pid as i64);
         (st.lib.setglobal)(st.ptr, c"PlayerIndex".as_ptr());
+        // SHXT has no chuyển sinh/trùng sinh; `task_addplayerexp.lua` strips the
+        // post-SHXT `metempsychosis/task_head.lua` include that defined this cap.
+        (st.lib.pushinteger)(st.ptr, 0);
+        (st.lib.setglobal)(st.ptr, c"NTRANSLIFE_MAX".as_ptr());
     }
 
     let exec_res = if reload_script {
@@ -1783,6 +1801,28 @@ fn run_loaded_script_multi(
 }
 
 
+
+#[cfg(test)]
+pub(crate) fn cached_global_number(script_vpath: &str, name: &str) -> Option<f64> {
+    let key = script_cache_key(script_vpath);
+    let cname = CString::new(name).ok()?;
+    SCRIPT_VMS.with(|vms| {
+        let vms = vms.borrow();
+        let st = vms.get(&key)?;
+        unsafe {
+            let ty = (st.lib.getglobal)(st.ptr, cname.as_ptr());
+            let val = if ty == LUA_TNUMBER {
+                let mut ok = 0;
+                let n = (st.lib.tonumberx)(st.ptr, -1, &mut ok);
+                if ok != 0 { Some(n) } else { None }
+            } else {
+                None
+            };
+            (st.lib.settop)(st.ptr, -2);
+            val
+        }
+    })
+}
 
 #[cfg(test)]
 mod tests;

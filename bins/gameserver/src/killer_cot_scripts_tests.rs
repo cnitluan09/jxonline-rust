@@ -93,4 +93,37 @@ fn shxt_killer_and_cot_scripts_have_no_post_shxt_hooks_and_compile() {
         )
         .unwrap_or_else(|e| panic!("Lua VM failed to load {script}: {e}"));
     }
+
+    assert_eq!(
+        crate::lua_vm::cached_global_number(
+            "script/task/tollgate/killer/nieshichen.lua",
+            "KILLER_MAXCOUNT",
+        ),
+        Some(8.0),
+        "KILLER_MAXCOUNT phải là 8 trong nieshichen.lua"
+    );
+    assert_eq!(
+        crate::lua_vm::cached_global_number(
+            "script/missions/challengeoftime/npc/dragonboat_main.lua",
+            "COT_MIN_TEAM_SIZE",
+        ),
+        Some(4.0),
+        "COT_MIN_TEAM_SIZE phải là 4 trong dragonboat_main.lua"
+    );
+    assert_eq!(
+        crate::lua_vm::cached_global_number(
+            "script/missions/challengeoftime/npc/dragonboat_main.lua",
+            "COT_DAILY_LIMIT",
+        ),
+        Some(2.0),
+        "COT_DAILY_LIMIT phải là 2 trong dragonboat_main.lua"
+    );
+    assert_eq!(
+        crate::lua_vm::cached_global_number(
+            "script/missions/challengeoftime/include.lua",
+            "TIME_SIGNUP",
+        ),
+        Some(5.0),
+        "TIME_SIGNUP phải là 5 trong include.lua"
+    );
 }

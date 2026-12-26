@@ -590,3 +590,85 @@ python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
 - Test với dữ liệu cần cả bộ UI của `huynq55-v3/jxonline-data`, gồm layout
   VLOFFLINE và hình `spr/ui3/vltk_vi/`. Bản giải nén SHXT cũ thiếu các file này
   sẽ làm các test cửa hàng/túi/Kỳ Trân Các có sẵn trên main thất bại.
+
+---
+
+## Phong Lăng Độ: file tọa độ quái và làm sạch script SHXT (#551)
+
+```sh
+python scripts/sync_fengling_ferry.py --spawn-source "<đường dẫn 渡船刷怪点.txt>"
+python scripts/sync_fengling_ferry.py --check
+python -m unittest scripts/test_sync_fengling_ferry.py
+cargo test -p gameserver fengling_ferry_data_tests
+```
+
+- **Nguồn `settings/maps/中原北区/渡船/渡船刷怪点.txt` (ngoài client SHXT 2006):**
+  file này không có trong client SHXT 2006, được đồng bộ từ bản server dump cục
+  bộ `D:\Games\VLOFFLINE\Server\settings\maps\ԭ\ɴ\ɴˢֵ.txt` (tên
+  gốc GBK `中原北区\渡船\渡船刷怪点.txt`, 893 bytes, header `XPOS\tYPOS` + 63
+  dòng tọa độ; 51/63 điểm nằm trong 19 vùng `_Region_S.dat` đã nạp và không có
+  điểm nào bị chặn obstacle).
+- **Script và bảng cấu hình:** dọn sạch theo phạm vi SHXT 2006 (xem bảng quyết
+  định trong `RE.md` Phần 24). `settings/systemtimetask.txt` chuẩn hóa 3 dòng
+  lệch phút (`11:01`, `21:02`, `23:07`) về phút `0` cho cả 24 mốc `0..23`.
+  `settings/MapList.ini` bỏ `337/338/339_NewWorldParam=PARTNER_OFF`.
+
+---
+
+## Đồng bộ Tây Sơn thôn và Lưỡng Thủy động (#366)
+
+Phạm vi: map `175` (`江南区/西山村`, không đặt cấp quái) và map `181`
+(`江南区/罗霄山/两水洞迷宫`, cấp quái `85`). Không mở map `180` (`#242`) và
+`196` (`#298`).
+
+```sh
+python scripts/sync_xishan_liangshui_maps.py --check
+python scripts/sync_xishan_liangshui_maps.py <SHXT 2006> <server 6.0>
+python -m unittest scripts/test_sync_xishan_liangshui_maps.py
+cargo test -p gameserver xishan_liangshui_map_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` từ client SHXT
+  2006 (`data/client/`). Các file `_Region_S.dat` (`175`: 56 vùng, `181`: 247
+  vùng) và script lối đi (`script/江南区/西山村/`,
+  `script/江南区/罗霄山/两水洞迷宫/`, cùng các trap nối ở La Tiêu sơn, Vũ Di
+  sơn, Nhạn Đãng sơn) lấy từ `data/server/` (bản 6.0).
+- **Rà soát NPC Tây Sơn thôn (`175`):** `_Region_S.dat` có 0 NPC. 10 NPC được nạp
+  bởi `script/global/addxishancunnpc.lua` (`李欣 2005-01-26`), toàn bộ thuộc thời
+  SHXT (Bất Tỉnh Nhân Sĩ, Tây Sơn Tiểu Nhị, Nguyệt Lượng Thỏ, Kỳ Kỳ, Câu Tẫn
+  Thiên hạ Độc Cô Khách, Biên Thành Lãng Tử, Giáo Luyện Trần Lộ Sinh, Vĩ Chỉ Cầm
+  Ma, Bất Thị Ngã Thị Phong, Thủy Tinh Bình Quả) — không có NPC đời sau SHXT.
+  Lưu ý đường dẫn script trong file đó hiện còn lỗi mojibake
+  (`\script\ẵưÄẽầứ\ẻữẫẵ´ồ\npc\...`) cần xử lý ở task riêng nếu mở thoại NPC.
+
+---
+
+## Đồng bộ nền nhiệm vụ Côn Lôn (#560)
+
+`scripts/kunlun_data_manifest.json` liệt kê **94 script** và **18 map**: Hoàng Hà
+Nguyên Đầu (`122`), Lưu Tiên động tầng 1-6 (`125-130`), khu Côn Lôn phái
+(`131`, `132`, `135-139`, `228`), Dược Vương Cốc (`140`), Dược Vương động tầng 1
+(`141`), và Tuyết Báo động tầng 1 (`145`). Không mở phòng đệ tử `133/134` và không
+chứa các map luyện công của `#365` (`123`, `124`, `142-144`, `146-152`).
+
+```sh
+PYTHONUTF8=1 python scripts/sync_kunlun.py data/client data/server --output data --check --report /tmp/kunlun-sources.json
+PYTHONUTF8=1 python scripts/sync_kunlun.py data/client data/server --output data --report /tmp/kunlun-sources.json
+python -m unittest scripts/test_sync_kunlun.py
+cargo test -p gameserver kunlun_data_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` lấy từ client
+  SHXT 2006 (`data/client/`). Client không có `_Region_S.dat` và 94 script khu
+  vực/tiếp dẫn (`script/global/各派接引弟子/昆仑接引弟子.lua`,
+  `script/西北北区/昆仑派/`, `script/西北北区/药王谷/` và
+  `script/西北北区/黄河源头/` thuộc phạm vi Côn Lôn), nên các file này lấy từ
+  `data/server/` (bản 6.0).
+- **Lưu ý Include ngoài manifest:** `路人_璇玑子.lua` còn `Include` tĩnh tới
+  `script/task/lv120skill/head.lua` và `script/task/150skilltask/g_task.lua`,
+  `路人_丘英.lua` tới `script/event/springfestival08/allbrother/findnpctask.lua`,
+  và `路人_童夕颜.lua` tới `script/misc/eventsys/eventsys.lua` (có sẵn ở đích);
+  các task con làm nhiệm vụ Côn Lôn cần lọc bỏ menu đời sau, giữ nguyên phạm vi
+  `#560` không sửa logic nhiệm vụ.
+- **Map `228` (Hậu sơn Côn Lôn):** vào qua NPC `路人_邵玉飞.lua` / `路人_鱼素真.lua`
+  tại map `131`, rời về `131` qua trap `昆仑后山/trap/离开.lua`.

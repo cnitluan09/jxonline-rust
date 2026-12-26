@@ -64,7 +64,7 @@ class StripPostShxtKillerCotTests(unittest.TestCase):
         self.assertEqual(clean_include(once_inc), once_inc)
 
         db = (
-            'Include("\\script\\missions\\challengeoftime\\include.lua")\n'
+            'Include("\\\\script\\\\missions\\\\challengeoftime\\\\include.lua")\n'
             'Include("\\\\script\\\\global\\\\pgaming\\\\configserver\\\\configall.lua")\n'
             'if (GetTeamSize() < SoNguoiThapNhatThamGiaVuotAi) then return end\n'
             'SetTask(1550,SoLanVuotAiTrongNgay);\n'
@@ -75,6 +75,25 @@ class StripPostShxtKillerCotTests(unittest.TestCase):
         self.assertNotIn("SoNguoiThapNhatThamGiaVuotAi", once_db)
         self.assertNotIn("SoLanVuotAiTrongNgay", once_db)
         self.assertEqual(clean_dragonboat_main(once_db), once_db)
+
+    def test_bom_and_dead_batch_table(self) -> None:
+        bom_inc = '\ufeffIncludeLib("RELAYLADDER")\nTIME_SIGNUP = 10\n'
+        cleaned = clean_include(bom_inc)
+        self.assertTrue(cleaned.startswith("-- [stripped post-SHXT] IncludeLib"))
+        self.assertNotIn("\ufeff", cleaned)
+        self.assertEqual(clean_include(cleaned), cleaned)
+
+        npc_death = (
+            'local tbAward_batch = \n'
+            '{\n'
+            '\t[15] = 2,\n'
+            '\t[28] = 2,\n'
+            '}\n\n'
+            'function award_batch_extend(batch)\nend\n'
+        )
+        cleaned_nd = clean_npc_death(npc_death)
+        self.assertNotIn("tbAward_batch", cleaned_nd)
+        self.assertEqual(clean_npc_death(cleaned_nd), cleaned_nd)
 
     def test_other_cleaners_idempotent(self) -> None:
         for fn, text in (
