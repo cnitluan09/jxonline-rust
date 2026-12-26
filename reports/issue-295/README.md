@@ -8,13 +8,13 @@ Phần triển khai nhiệm vụ và F12 đã merge ở PR #139. Issue còn đi�
 
 - macOS arm64, client/server native build từ main `20de83a`, cửa sổ 1024×768 (ảnh Retina 2048×1600).
 - Cụm QA riêng: Bishop 25622, GameServer 26666, RoleDB tách biệt; container người chơi hiện có không bị thay đổi.
-- Nhân vật QA hệ Thổ, nam, tạo mới qua client. Dùng Thẻ Admin để chuẩn bị cấp 60; người chơi sau đó nâng lên 80 và chuẩn bị trang bị. Không dùng Thẻ Admin để gán phái hoặc mở toàn bộ kỹ năng; nhập môn qua tiếp dẫn.
-- Từ khi người dùng chọn tự chơi, agent chỉ đọc ảnh/log/RoleDB và chạy test, không điều khiển bàn phím/chuột.
+- Ở lượt đầu, nhân vật QA hệ Thổ, nam, tạo mới qua client và nhập môn qua tiếp dẫn; Admin chuẩn bị cấp 60, sau đó người chơi nâng lên 80. Ở lượt review, nhân vật đã lên cấp 100 và có thêm kỹ năng qua Admin, kể cả 365/368 cấp 20. Snapshot này không chứng minh thưởng nhiệm vụ 90; task 5 vẫn là 5140, task 129 chưa có. Xem [snapshot đã lược thông tin tài khoản](review-progress.json).
+- Lượt trước người dùng tiếp quản tự chơi. Lượt review kiểm tra client đã mở và thử mở F12, không thực hiện thêm chặng nhiệm vụ; chỉ dùng bằng chứng quan sát được để cập nhật report.
 - Không sửa task 5/17/31/129 bằng công cụ; tiến độ ghi trong report phải đến từ hội thoại, quái và vật thể trong game.
 
 ## Thay đổi
 
-Thêm report, danh sách nguồn, kết quả test và ảnh kiểm chứng. Không thay logic Rust, Lua game hoặc dữ liệu runtime.
+Thêm report, danh sách nguồn, kết quả test và ảnh kiểm chứng. Sau review, sửa riêng test Rust để thiếu script bắt buộc trong `data/server` phải lỗi; không đổi logic gameplay, Lua game hoặc dữ liệu runtime.
 
 ## Điều kiện hoàn thành của issue
 
@@ -45,8 +45,8 @@ Tên NPC và tọa độ cụ thể theo F12 của runtime; bảng này không t
 ## Kiểm tra tự động
 
 - [x] Build `client`, `gameserver`, `bishop`, `goddess`: đạt.
-- [x] `cargo test -p gameserver wudang_ --locked -- --nocapture`: **13 đạt, 0 lỗi, 0 bỏ qua**. Bằng chứng ở [tests.md](tests.md), gồm bảng scenario và đầu ra F12.
-- [ ] `cargo test --workspace --locked --no-fail-fast` đạt: **818 đạt / 9 lỗi / 0 bỏ qua**, exit 101. Cây code trùng main `20de83a` (commit nhận việc rỗng); chưa có thay đổi Rust/Lua ở PR này.
+- [x] `cargo test -p gameserver wudang_ --locked -- --nocapture`: **13 đạt, 0 lỗi, 0 bỏ qua** sau sửa guard. Bằng chứng ở [tests.md](tests.md), gồm bảng scenario và đầu ra F12; [review.md](review.md) ghi phép thử thiếu/không có dữ liệu.
+- [ ] `cargo test --workspace --locked --no-fail-fast` đạt: **818 đạt / 9 lỗi / 0 bỏ qua**, exit 101. Lượt review sau sửa test vẫn có đúng 9 lỗi và nội dung lỗi giống lượt trước trên cây code trùng main `20de83a`; không có lỗi Võ Đang. Ô bộ đầy đủ vẫn chưa tick.
 
 Các test lỗi ngoài nhóm Võ Đang:
 
@@ -59,6 +59,10 @@ Các test lỗi ngoài nhóm Võ Đang:
 - `lua_vm::tests::six_sects::six_sects_tianwang_lua_stops_at_90`
 - `lua_vm::tests::six_sects::six_sects_wudu_lua_stops_at_90`
 - `player::tests::cuiyan_9x_req_level_is_80`
+
+## Review và test bổ sung
+
+Đã sửa test Võ Đang báo đạt khi thiếu script. Bản cũ trên fixture `data/server` rỗng: 6 đạt / 0 lỗi trong 0 giây. Bản đã sửa: 0 đạt / 6 lỗi đúng kỳ vọng; bỏ hẳn cây server: 6 bỏ qua đúng cfg CI. Xem [bằng chứng và cách tái lập](review.md).
 
 ## Ảnh kiểm chứng
 

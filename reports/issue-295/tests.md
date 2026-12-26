@@ -1,13 +1,12 @@
 # Test Võ Đang #295
 
+Lượt review sau sửa đường thoát sớm vì thiếu script.
+
 Lệnh: `cargo test -p gameserver wudang_ --locked -- --nocapture`
 
-13 đạt, 0 lỗi, 0 bỏ qua, 431 được lọc; 47 script trong chuỗi đều có ở runtime, không thoát sớm do thiếu script.
+13 đạt, 0 lỗi, 0 bỏ qua, 431 được lọc; đủ 47 script runtime. Các phép thử thiếu dữ liệu và không có data/server nằm trong [review.md](review.md).
 
 ```text
-test wudang_quest_tests::level_90_grant_has_no_skill_after_shxt ... ok
-test wudang_quest_tests::herb_quest_fails_when_the_timer_ends_and_can_start_again ... ok
-test wudang_quest_tests::joining_gives_only_the_two_entry_skills_at_each_level ... ok
 | Bước | Kỳ vọng | Thực tế | Kết quả |
 |---|---|---|---|
 | Bị động 151 cấp 20 | áp chỉ số SHXT vào nhân vật | ar=72%, shield=0%, speed=0%, attack=0, cast=0, mp=0%, regen=0 | PASS |
@@ -18,7 +17,6 @@ test wudang_quest_tests::joining_gives_only_the_two_entry_skills_at_each_level .
 | 157 tạo khiên | 99%, 3240 frame, trừ 160 mana, không hồi HP | shield=99%, frames=Some(3240), mana=4840, life=10000 | PASS |
 | 157 hết hạn | không còn khiên hoặc trạng thái 157 | shield=0%, states=0 | PASS |
 test listen::tests::scenario::wudang::scenario_wudang_passives_and_shield_291 ... ok
-test wudang_quest_tests::lost_quest_items_can_be_found_again ... ok
 | Bước | Kỳ vọng | Thực tế | Kết quả |
 |---|---|---|---|
 | 153 lightingdamage_v[0] cấp 1 | 1 | client=Some(1), server=Some(1) | PASS |
@@ -139,6 +137,10 @@ test wudang_quest_tests::lost_quest_items_can_be_found_again ... ok
 | 368 ngưỡng chiêu con cấp 16 | 371=true, 162=true, cấp con=16 | 371=true, 162=true, cấp=16 | PASS |
 | 368 ngưỡng chiêu con cấp 20 | 371=true, 162=true, cấp con=20 | 371=true, 162=true, cấp=20 | PASS |
 test listen::tests::scenario::wudang::scenario_wudang_shxt_values_291 ... ok
+test wudang_quest_tests::level_90_grant_has_no_skill_after_shxt ... ok
+test wudang_quest_tests::herb_quest_fails_when_the_timer_ends_and_can_start_again ... ok
+test wudang_quest_tests::joining_gives_only_the_two_entry_skills_at_each_level ... ok
+test wudang_quest_tests::lost_quest_items_can_be_found_again ... ok
 | Bước | Kỳ vọng | Thực tế | Kết quả |
 |---|---|---|---|
 | 153 khu an toàn | fail safe_zone, HP/mana không đổi | fail safe_zone | PASS |
@@ -232,8 +234,8 @@ test quest_guide::tests::wudang_guide_covers_registration_return_and_level_90 ..
 60+20 [("69", 1), ("70", 1)] 2570: Bảo rương 3: Võ Đang Sơn (234, 177) | Lên Thái Tử Nham ở hậu sơn đọc lá bùa trên Bảo rương 3 (2/3 chân kinh).
 60+20 [("69", 1), ("70", 1)] 133642: Tướng giữ thành: Mật đạo Nha môn Tương Dương (218, 201) | Vào mật đạo phía sau nha môn Tương Dương, đánh bại tướng giữ thành (2/3 chân kinh).
 60+20 [("69", 1), ("70", 1)] 330250: Bảo rương 3: Võ Đang Sơn (234, 177) | Việc đã xong, mở Bảo rương 3 ở Thái Tử Nham lấy chân kinh (2/3 chân kinh).
-test quest_guide::tests::wudang_guide_names_the_giver_of_each_quest_and_the_next_tiger ... ok
 60+20 [("69", 1), ("70", 1), ("71", 1)] 657930: Cửa vào Tử Tiêu Đại Điện: Võ Đang Sơn (212, 193) — vào trong gặp Chưởng Môn Đạo Nhất Chân Nhân | Đem 3 quyển chân kinh về giao cho Đạo Nhất Chân Nhân để xuất sư.
 test quest_guide::tests::wudang_guide_gives_the_next_target_of_each_step ... ok
-test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 431 filtered out; finished in 17.77s
+test quest_guide::tests::wudang_guide_names_the_giver_of_each_quest_and_the_next_tiger ... ok
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 431 filtered out; finished in 12.14s
 ```
