@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sync_kunlun
 import sync_quest_data as sync
 
 MANIFEST_PATH = Path(__file__).with_name("kunlun_data_manifest.json")
@@ -93,6 +94,58 @@ class KunlunManifestTests(unittest.TestCase):
             self.assertEqual(self._run_main(client, server, out), 1)
             self.assertEqual(registry.read_bytes(), before)
             self.assertFalse((out / "server/script").exists())
+
+    def test_patch_recruiter_and_add_kl_shxt_only_touches_kunlun(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = Path(tmp)
+            rec = self._put(
+                srv,
+                sync_kunlun.RECRUITER,
+                (
+                    "\ufefffunction go()\r\n\tadd_kl(GetLevel())\r\nend;\r\n"
+                    "function kl_check_yes()\r\n\tif (GetSeries() ~= 2) then end\r\nend;\r\n"
+                ).encode("utf-8"),
+            )
+            st = self._put(
+                srv,
+                sync_kunlun.SKILLS_TABLE,
+                (
+                    "\ufefftbAllSkill = {\r\n"
+                    "\ttianwang = {\r\n\t\t[9] = {322,323,325,708},\r\n\t},\r\n"
+                    "\tkunlun = {\r\n\t\t[7] = {182,275,630},\r\n\t\t[9] = {372,375,394,717},\r\n\t},\r\n"
+                    "}\r\n"
+                    "function add_tw(lvl)\r\n"
+                    "\tif (HaveMagic(708) <= 0) then AddMagic(708,20) end\r\n"
+                    "end\r\n"
+                    "function add_kl(lvl)\r\n"
+                    "\tif (lvl >= 70) then\r\n\t\tif (HaveMagic(630) == -1) then AddMagic(630); end\r\n\tend\r\n"
+                    "\tif (lvl >= 90) then\r\n"
+                    "\t\tif (HaveMagic(372) <= 0) then AddMagic(372,20) end\r\n"
+                    "\t\tif (HaveMagic(375) <= 0) then AddMagic(375,20) end\r\n"
+                    "\t\tif (HaveMagic(394) <= 0) then AddMagic(394) end\r\n"
+                    "\t\tif (HaveMagic(717) <= 0) then AddMagic(717,20) end\r\n"
+                    "\t\tif (HaveMagic(1080) <= 0) then AddMagic(1080,20) end\r\n"
+                    "\t\tif (HaveMagic(1081) <= 0) then AddMagic(1081,20) end\r\n"
+                    "\tend\r\n"
+                    "end\r\n"
+                ).encode("utf-8"),
+            )
+            self.assertEqual(len(sync_kunlun.apply_local_patches(srv)), 2)
+            rec_text = rec.read_bytes().decode("utf-8-sig")
+            self.assertIn("add_kl(10)", rec_text)
+            self.assertNotIn("add_kl(GetLevel())", rec_text)
+            self.assertNotIn("GetSeries() ~= 2", rec_text)
+            self.assertTrue(rec.read_bytes().startswith(b"\xef\xbb\xbf"))
+
+            st_text = st.read_bytes().decode("utf-8-sig")
+            self.assertIn("AddMagic(630)", st_text)
+            for post in ("717", "1080", "1081"):
+                self.assertNotIn(post, st_text)
+            # Không chạm Thiên Vương
+            self.assertIn("{322,323,325,708}", st_text)
+            self.assertIn("AddMagic(708,20)", st_text)
+            # Chạy lại idempotent
+            self.assertEqual(sync_kunlun.apply_local_patches(srv), [])
 
 
 if __name__ == "__main__":
