@@ -1145,6 +1145,8 @@ pub struct NpcInstance {
     pub next_patrol_tick: u64,
     /// `KNpc::m_NextAITime` (`KNpcAI::Activate` `0x080a92d0`, `CheckAttackTarget` `0x080a3640`).
     pub next_ai_tick: u64,
+    /// True when the active `patrol_target` was committed by `FollowAttack::WalkTo`.
+    pub patrol_is_chase: bool,
     /// Shared combat status (slow, stun, poison DoT, curses) used identically for PvE and PvP (`q32w`).
     pub status: CombatStatus,
     pub death_calc_exp: NpcDeathCalcExp,
@@ -1950,6 +1952,7 @@ pub fn build_npc_from_template(
         patrol_target: None,
         next_patrol_tick: 18 + ((id as u64 * 17) % 108),
         next_ai_tick: 0,
+        patrol_is_chase: false,
         status: crate::combat::CombatStatus::default(),
         death_calc_exp: NpcDeathCalcExp::default(),
         cur_camp: None,
@@ -2136,6 +2139,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 patrol_target: None,
                 next_patrol_tick: 18 + ((next_id as u64 * 17) % 108),
                 next_ai_tick: 0,
+                patrol_is_chase: false,
                 status: crate::combat::CombatStatus::default(),
                 death_calc_exp: NpcDeathCalcExp::default(),
                 cur_camp: None,
@@ -3015,6 +3019,7 @@ pub fn tick_npcs_with_skills(
                     npc.patrol_target = None;
                     npc.next_patrol_tick = now + 54;
                     npc.next_ai_tick = 0;
+                    npc.patrol_is_chase = false;
                     npc.status.slow_until = 0;
                     npc.status.stun_until = 0;
                     npc.status.poison_ticks = 0;
@@ -3180,6 +3185,7 @@ pub fn tick_npcs_with_skills(
         if let Some(ref acct) = npc.aggro.clone() {
             if !npc.can_attack() {
                 npc.patrol_target = None;
+                npc.patrol_is_chase = false;
                 npc.aggro = None;
                 continue;
             }
@@ -3201,20 +3207,20 @@ pub fn tick_npcs_with_skills(
             npc.check_attack_target(None, target_dead, target_peaceful);
             if !target_valid || npc.aggro.is_none() {
                 npc.patrol_target = None;
+                npc.patrol_is_chase = false;
                 npc.next_ai_tick = 0;
                 npc.aggro = None;
                 continue;
             }
             let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) else {
                 npc.patrol_target = None;
+                npc.patrol_is_chase = false;
                 npc.aggro = None;
                 continue;
             };
             // Mirror `KNpc::Activate` (`0x080a3120`):
             // 1) Run `KNpcAI::Activate` (`0x080a92d0`) -> `ProcCommand` when `now >= m_NextAITime`.
             // 2) Run `OnWalk` (`0x0809b480`) once per tick for any active `do_walk` destination.
-            let mut allow_unblock_step = false;
-            let mut clear_aggro_on_safe = false;
             if now >= npc.next_ai_tick {
                 npc.next_ai_tick = now + npc.ai_max_time as u64;
                 let dist = scene_dist(npc.x, npc.y, role.x, role.y);
@@ -3278,20 +3284,24 @@ pub fn tick_npcs_with_skills(
                                 && scene_dist(npc.x, npc.y, px, py) > spd as f64
                             {
                                 npc.patrol_target = Some((px, py));
+                                npc.patrol_is_chase = false;
                                 npc.next_patrol_tick = now + 54;
                             } else {
                                 npc.patrol_target = None;
+                                npc.patrol_is_chase = false;
                                 npc.state = NpcState::Stand;
                                 continue;
                             }
                         } else {
                             npc.patrol_target = None;
+                            npc.patrol_is_chase = false;
                             npc.state = NpcState::Stand;
                             continue;
                         }
                     }
                     AiDecision::ReturnToOrigin => {
                         npc.patrol_target = None;
+                        npc.patrol_is_chase = false;
                         npc.aggro = None;
                         if let Some((nx, ny)) = step_toward(npc.x, npc.y, npc.spawn_x, npc.spawn_y, npc.walk_speed.max(5), npc.world, obstacles, false) {
                             npc.x = nx;
@@ -3304,6 +3314,7 @@ pub fn tick_npcs_with_skills(
                     }
                     AiDecision::Flee(fx, fy) => {
                         npc.patrol_target = None;
+                        npc.patrol_is_chase = false;
                         let spd = (npc.walk_speed.max(5) * (100 + npc.status.curse_walk_speed_p(now)).clamp(10, 300) / 100).max(1);
                         let spd = if now < npc.status.slow_until { (spd / 2).max(2) } else { spd };
                         if let Some((nx, ny)) = step_toward(npc.x, npc.y, fx, fy, spd, npc.world, obstacles, false) {
@@ -3324,6 +3335,7 @@ pub fn tick_npcs_with_skills(
                     }
                     AiDecision::SelfHealSkill(_slot) => {
                         npc.patrol_target = None;
+                        npc.patrol_is_chase = false;
                         if now >= npc.next_attack_tick {
                             npc.hp = (npc.hp + npc.hp_max / 4).min(npc.hp_max);
                             npc.next_attack_tick = now + npc.cast_frame.max(npc.attack_frame).max(1);
@@ -3359,6 +3371,7 @@ pub fn tick_npcs_with_skills(
                         let can_ranged_cast = matches!(follow_action, FollowAttackAction::CastSkill { .. }) && dist > 112.0;
                         if !too_close_reposition && dist <= skill_atk_radius as f64 && (dist <= 112.0 || can_ranged_cast) {
                             npc.patrol_target = None;
+                            npc.patrol_is_chase = false;
                             if now >= npc.next_attack_tick {
                                 if let FollowAttackAction::CastSkill { skill_id, .. } = follow_action {
                                     if dist > 112.0 {
@@ -3473,13 +3486,14 @@ pub fn tick_npcs_with_skills(
                                         npc.aggro = None;
                                     }
                                 }
+                            } else if npc.state == NpcState::Walk {
+                                npc.state = NpcState::Stand;
                             }
                             continue;
                         }
                         npc.patrol_target = Some((walk_goal_x, walk_goal_y));
+                        npc.patrol_is_chase = true;
                         npc.next_patrol_tick = now + 54;
-                        allow_unblock_step = true;
-                        clear_aggro_on_safe = true;
                     }
                 }
             }
@@ -3496,6 +3510,7 @@ pub fn tick_npcs_with_skills(
                 };
                 if now >= npc.next_patrol_tick || scene_dist(npc.x, npc.y, px, py) <= spd as f64 {
                     npc.patrol_target = None;
+                    npc.patrol_is_chase = false;
                     npc.state = NpcState::Stand;
                 } else if let Some((nx, ny)) = step_toward(
                     npc.x,
@@ -3505,17 +3520,18 @@ pub fn tick_npcs_with_skills(
                     spd,
                     npc.world,
                     obstacles,
-                    allow_unblock_step || !walkable(obstacles, npc.world, npc.x, npc.y),
+                    npc.patrol_is_chase || !walkable(obstacles, npc.world, npc.x, npc.y),
                 ) {
                     let enters_safe = safe_zones
                         .get(&npc.world)
                         .is_some_and(|s| s.contains(&(nx.div_euclid(32), ny.div_euclid(32))));
                     if enters_safe {
                         npc.patrol_target = None;
-                        npc.state = NpcState::Stand;
-                        if clear_aggro_on_safe {
+                        if npc.patrol_is_chase {
                             npc.aggro = None;
                         }
+                        npc.patrol_is_chase = false;
+                        npc.state = NpcState::Stand;
                     } else {
                         npc.x = nx;
                         npc.y = ny;
@@ -3523,6 +3539,7 @@ pub fn tick_npcs_with_skills(
                     }
                 } else {
                     npc.patrol_target = None;
+                    npc.patrol_is_chase = false;
                     npc.state = NpcState::Stand;
                 }
             } else if npc.state == NpcState::Walk {
@@ -3800,6 +3817,7 @@ mod tests {
             patrol_target: None,
             next_patrol_tick: 999,
             next_ai_tick: 0,
+            patrol_is_chase: false,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
@@ -3999,6 +4017,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             patrol_target: None,
             next_patrol_tick: 999,
             next_ai_tick: 0,
+            patrol_is_chase: false,
             status: CombatStatus {
                 slow_until: 0,
                 stun_until: 0,
@@ -4155,6 +4174,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             patrol_target: None,
             next_patrol_tick: 999,
             next_ai_tick: 0,
+            patrol_is_chase: false,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
@@ -4367,6 +4387,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             patrol_target: None,
             next_patrol_tick: 0,
             next_ai_tick: 0,
+            patrol_is_chase: false,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: NpcDeathCalcExp::default(),
             cur_camp: None,
