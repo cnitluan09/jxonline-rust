@@ -1269,6 +1269,8 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         next_attack_tick: 0,
                         patrol_target: None,
                         next_patrol_tick: now + 18,
+                        next_ai_tick: 0,
+                        patrol_is_chase: false,
                         status: crate::combat::CombatStatus {
                             poison_interval: 10,
                             ..Default::default()

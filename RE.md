@@ -1576,3 +1576,17 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `fld_head.lua` `fld_landingpos` & `fld_wanttakeboat` | `posation <= 0 and posation > 3` và khai báo lại `local str` | Sửa thành `or`; bỏ nhánh thừa `check_new_shuizeitask()` |
 | `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
 | Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
+
+---
+
+## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)
+
+Đối chiếu `re/dump/src/KNpcAI.c`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcAI::ProcessAIType01` → `CommonAction` | `0x080a8e70` | Khi `ProcessAIType01` gọi `CommonAction`, bản gốc gửi một lệnh `do_walk` trọn đoạn tới điểm đích thay vì roll hướng ngẫu nhiên mới mỗi tick (18 lần/giây). Trước đây `tick_npcs_with_skills` xóa `patrol_target` mỗi tick khi có `aggro` và không lưu điểm đích của `CommonAction`, khiến Boss Hoàng Kim (`AIMode = 1`, `AIParam1 = 50/80`, `AIParam2 = 25`) giật liên tục quanh 1 ô. | `bins/gameserver/src/combat.rs` (`tick_npcs_with_skills`: giữ `patrol_target` với timeout 54 tick cho cả `CommonAction` lẫn `FollowAttack::WalkTo`) |
+| `KNpcAI::FollowAttack` / `KeepAttackRange` | `0x080a72c0` / `0x080a7020` | Khi `dist <= 32px` (`dist_sq <= 0x400`) lùi ra theo `KeepAttackRange(walk_speed + 0x20)`; khi xa hơn tầm đánh đi tới điểm cách mục tiêu `min(atk_r, vis_r) / 2`. | `bins/gameserver/src/combat.rs` (`tick_npcs_with_skills`: dùng `(wx, wy)` từ `FollowAttackAction::WalkTo` thay vì luôn `step_toward(role.x, role.y)`) |
+| `KNpcAI::Activate` / `CheckAttackTarget` (`m_NextAITime`) | `0x080a92d0` / `0x080a3640` | NPC chỉ chạy `ProcessAIType*` khi `dwCurrentTime >= m_NextAITime`, và `CheckAttackTarget` đặt `m_NextAITime = dwCurrentTime + m_AIMAXTime` (`npcs.txt` cột `AIMaxTime`: vd `562=3`, `739=3`, `563/740/741=3`). | `NpcInstance::next_ai_tick` trong `bins/gameserver/src/combat.rs` |
+| `KNpc::LoadDataFromTemplate` (`m_AiParam[10]`) | `0x0809ffe0` | Tính `m_AiParam[10] = max(attack_radius)^2` trên **cả 4 slot** `m_Skills[1..=4]` (dùng `skill_attackradius` động từ Lua theo cấp kỹ năng). Trước đây Rust chỉ lấy `skills[0]` tĩnh trong `skills.txt`, khiến 17/19 Boss Hoàng Kim ở tầm Thiên Ngoại Lưu Tinh (`450–480px`) bị rơi vào nhánh ngoài tầm (30% Idle, 50% CommonAction, 20% FollowAttack). | `PlayerTables::skill_range_at_level` (có `skill_range_cache`) và `tick_npcs_with_skills` |
+| `KNpc::Activate` (`ProcCommand` → `OnWalk`) | `0x080a3120` | Mỗi frame chạy `KNpcAI::Activate` (nếu `now >= m_NextAITime`) → `ProcCommand`, sau đó mới chạy `ProcStatus`/`OnWalk` đúng **1 bước/tick**. `Idle` (return sớm) giữ nguyên lệnh `do_walk` đang chạy cho cả `CommonAction` lẫn `FollowAttack`. | `tick_npcs_with_skills` (tách Phase 1 AI và Phase 2 bước đi 1 lần/tick) |
