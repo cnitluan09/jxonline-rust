@@ -523,6 +523,7 @@ impl Role {
             cur_camp: if self.team_id != 0 { self.stats.camp } else { self.stats.cur_camp },
             rank: self.stats.rank,
             world_stat: self.stats.world_stat,
+            mate_name: self.stats.mate_name.clone(),
             cash: self.stats.cash,
             fight_state: self.stats.fight_state,
             pk_mode: self.stats.pk_mode,
@@ -574,6 +575,9 @@ impl Role {
             waypoints: self.stats.waypoints.clone(),
             timer_task_id: self.stats.timer_task_id,
             timer_rest_frames: self.stats.timer_rest_frames,
+            tong_name: String::new(),
+            tong_figure: None,
+            tong_joined_at_unix: 0,
             saved_at_unix: 0,
         }
     }
@@ -672,6 +676,7 @@ impl Role {
         }
         stats.stations = data.stations.clone();
         stats.waypoints = data.waypoints.clone();
+        stats.set_mate_name(&data.mate_name);
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
         stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
@@ -833,6 +838,9 @@ pub(crate) struct World {
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
     pub(crate) missions: Mutex<crate::mission::MissionManager>,
+    /// Per-NPC script parameters (`1..=10`), matching `KNpc::m_nScriptParam`
+    /// (`Lua_GetNpcScriptParam` `0x081d5890`, `Lua_SetNpcScriptParam` `0x081d5350`).
+    pub(crate) npc_script_params: Mutex<HashMap<u32, [i32; 11]>>,
     /// In-flight ranged/thrown projectiles awaiting impact at `impact_tick` (18 FPS).
     pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// Active tick-by-tick simulated missiles (radial rings, etc., 18 FPS).
@@ -843,6 +851,8 @@ pub(crate) struct World {
     pub(crate) pending_casts: Mutex<Vec<PendingSkillCast>>,
     /// Traps on the ground by missile id, for players who come to the map later.
     pub(crate) laid_traps: Mutex<HashMap<u32, LaidTrap>>,
+    /// Pending offline unilateral divorces (`offline_spouse_name -> divorcer_name`).
+    pub(crate) pending_dismiss_mates: Mutex<HashMap<String, String>>,
     /// (world, cell gx, cell gy) -> trap script ID
     traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
@@ -993,11 +1003,13 @@ pub fn serve(
         trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(mission_mgr),
+        npc_script_params: Default::default(),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
         pending_melee: Mutex::new(Vec::new()),
         pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
     });
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
