@@ -847,6 +847,12 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         Some((i + 1, pid, mem.group))
                     })
                     .collect();
+                let member_params: HashMap<usize, (i32, i32)> = m
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, slot)| slot.as_ref().map(|mem| (i + 1, (mem.param1, mem.param2))))
+                    .collect();
                 let timers = m
                     .timers
                     .iter()
@@ -860,6 +866,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         values: m.values.to_vec(),
                         strings: m.strings.clone(),
                         members,
+                        member_params,
                         timers,
                     },
                 )
@@ -1092,6 +1099,17 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                             msgs.push((acct_name.to_string(), format!("msg {msg}\n")));
                         }
                     }
+                    crate::lua_vm::MissionOp::SetParam {
+                        world_id,
+                        mission_id,
+                        msd_idx,
+                        param_idx,
+                        val,
+                    } => {
+                        if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                            m.set_param(*msd_idx, *param_idx, *val);
+                        }
+                    }
                 }
             }
             for (wid, mid) in close_after_hook {
@@ -1137,6 +1155,21 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                 crate::lua_vm::NpcOp::SetScript { npc_id, script } => {
                     if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
                         n.script = script.clone();
+                    }
+                }
+                crate::lua_vm::NpcOp::Hide { world_id, name, frames } => {
+                    for n in npcs.iter_mut() {
+                        if n.world == *world_id && n.name == *name {
+                            if *frames == 0 {
+                                n.state = NpcState::Stand;
+                            } else {
+                                n.state = NpcState::Dead {
+                                    death_tick: now.saturating_sub(46),
+                                    revive_at: now.saturating_add(*frames),
+                                };
+                                n.aggro = None;
+                            }
+                        }
                     }
                 }
                 crate::lua_vm::NpcOp::Add {
@@ -1236,6 +1269,8 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         next_attack_tick: 0,
                         patrol_target: None,
                         next_patrol_tick: now + 18,
+                        next_ai_tick: 0,
+                        patrol_is_chase: false,
                         status: crate::combat::CombatStatus {
                             poison_interval: 10,
                             ..Default::default()
@@ -3204,6 +3239,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                if role.stats.forbid_change_pk {
+                    return "msg Hiện tại không thể thay đổi trạng thái PK!\nfail pk_forbidden\n".to_string();
+                }
                 let cur = role.stats.pk_mode;
                 let next = match arg {
                     Some(m) if m <= 2 => m,
@@ -3569,8 +3607,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             role.dialog = Some(ActiveDialog::AdminCard(dialog));
                             return "dlg_close\nfail admin_card_denied\n".into();
                         }
-                        let (reply, changed) = crate::admin_card::choose(role, world, &name, dialog, idx);
+                        let (reply, changed, global_news) =
+                            crate::admin_card::choose(role, world, &name, dialog, idx);
                         drop(accounts);
+                        if let Some(news) = global_news {
+                            broadcast_global_news(world, &news);
+                        }
                         if changed {
                             save_account_snapshot(world, &name);
                         }
@@ -3949,6 +3991,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
+            // Snapshot cast animation duration BEFORE applying the buff state, matching
+            // `KNpc::DoOrdinSkill` (`0x0809c160`), which computes
+            // `nTotalFrame = m_CastFrame * 100 / (m_CurrentCastSpeed + 100)` before
+            // `KNpc::OnSkill` (`0x0809bdb0`) -> `KSkill::Cast` activates the buff.
+            let cdur = role
+                .stats
+                .attack_interval_ms(&world.player_tables, skill_id)
+                .clamp(220, 1200) as u32;
             let msg = if is_aura {
                 if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
                     role.active_aura = Some((skill_id, lv));
@@ -3968,6 +4018,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             } else {
                 if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
+                if role.stats.move_state == MoveState::Sit {
+                    role.stats.move_state = MoveState::Stand;
                 }
                 if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
                     role.pending_msgs
@@ -4031,15 +4084,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 }
             };
-            let (cx, cy, cworld, cdir, cdur) = (
-                role.x,
-                role.y,
-                role.world,
-                role.dir,
-                role.stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
-                    .clamp(220, 1200) as u32,
-            );
+            let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
             let out = format!(
                 "msg {msg}\n{}ok cast {skill_id}\n",
                 role.stats.stat_line_with_curse(

@@ -593,22 +593,129 @@ python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
 
 ---
 
+## Phong Lăng Độ: file tọa độ quái và làm sạch script SHXT (#551)
+
+```sh
+python scripts/sync_fengling_ferry.py --spawn-source "<đường dẫn 渡船刷怪点.txt>"
+python scripts/sync_fengling_ferry.py --check
+python -m unittest scripts/test_sync_fengling_ferry.py
+cargo test -p gameserver fengling_ferry_data_tests
+```
+
+- **Nguồn `settings/maps/中原北区/渡船/渡船刷怪点.txt` (ngoài client SHXT 2006):**
+  file này không có trong client SHXT 2006, được đồng bộ từ bản server dump cục
+  bộ `D:\Games\VLOFFLINE\Server\settings\maps\ԭ\ɴ\ɴˢֵ.txt` (tên
+  gốc GBK `中原北区\渡船\渡船刷怪点.txt`, 893 bytes, header `XPOS\tYPOS` + 63
+  dòng tọa độ; 51/63 điểm nằm trong 19 vùng `_Region_S.dat` đã nạp và không có
+  điểm nào bị chặn obstacle).
+- **Script và bảng cấu hình:** dọn sạch theo phạm vi SHXT 2006 (xem bảng quyết
+  định trong `RE.md` Phần 24). `settings/systemtimetask.txt` chuẩn hóa 3 dòng
+  lệch phút (`11:01`, `21:02`, `23:07`) về phút `0` cho cả 24 mốc `0..23`.
+  `settings/MapList.ini` bỏ `337/338/339_NewWorldParam=PARTNER_OFF`.
+
+---
+
+## Đồng bộ Tây Sơn thôn và Lưỡng Thủy động (#366)
+
+Phạm vi: map `175` (`江南区/西山村`, không đặt cấp quái) và map `181`
+(`江南区/罗霄山/两水洞迷宫`, cấp quái `85`). Không mở map `180` (`#242`) và
+`196` (`#298`).
+
+```sh
+python scripts/sync_xishan_liangshui_maps.py --check
+python scripts/sync_xishan_liangshui_maps.py <SHXT 2006> <server 6.0>
+python -m unittest scripts/test_sync_xishan_liangshui_maps.py
+cargo test -p gameserver xishan_liangshui_map_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` từ client SHXT
+  2006 (`data/client/`). Các file `_Region_S.dat` (`175`: 56 vùng, `181`: 247
+  vùng) và script lối đi (`script/江南区/西山村/`,
+  `script/江南区/罗霄山/两水洞迷宫/`, cùng các trap nối ở La Tiêu sơn, Vũ Di
+  sơn, Nhạn Đãng sơn) lấy từ `data/server/` (bản 6.0).
+- **Rà soát NPC Tây Sơn thôn (`175`):** `_Region_S.dat` có 0 NPC. 10 NPC được nạp
+  bởi `script/global/addxishancunnpc.lua` (`李欣 2005-01-26`), toàn bộ thuộc thời
+  SHXT (Bất Tỉnh Nhân Sĩ, Tây Sơn Tiểu Nhị, Nguyệt Lượng Thỏ, Kỳ Kỳ, Câu Tẫn
+  Thiên hạ Độc Cô Khách, Biên Thành Lãng Tử, Giáo Luyện Trần Lộ Sinh, Vĩ Chỉ Cầm
+  Ma, Bất Thị Ngã Thị Phong, Thủy Tinh Bình Quả) — không có NPC đời sau SHXT.
+  Lưu ý đường dẫn script trong file đó hiện còn lỗi mojibake
+  (`\script\ẵưÄẽầứ\ẻữẫẵ´ồ\npc\...`) cần xử lý ở task riêng nếu mở thoại NPC.
+
+---
+
+## Đồng bộ nền nhiệm vụ Côn Lôn (#560)
+
+`scripts/kunlun_data_manifest.json` liệt kê **94 script** và **18 map**: Hoàng Hà
+Nguyên Đầu (`122`), Lưu Tiên động tầng 1-6 (`125-130`), khu Côn Lôn phái
+(`131`, `132`, `135-139`, `228`), Dược Vương Cốc (`140`), Dược Vương động tầng 1
+(`141`), và Tuyết Báo động tầng 1 (`145`). Không mở phòng đệ tử `133/134` và không
+chứa các map luyện công của `#365` (`123`, `124`, `142-144`, `146-152`).
+
+```sh
+PYTHONUTF8=1 python scripts/sync_kunlun.py data/client data/server --output data --check --report /tmp/kunlun-sources.json
+PYTHONUTF8=1 python scripts/sync_kunlun.py data/client data/server --output data --report /tmp/kunlun-sources.json
+python -m unittest scripts/test_sync_kunlun.py
+cargo test -p gameserver kunlun_data_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` lấy từ client
+  SHXT 2006 (`data/client/`). Client không có `_Region_S.dat` và 94 script khu
+  vực/tiếp dẫn (`script/global/各派接引弟子/昆仑接引弟子.lua`,
+  `script/西北北区/昆仑派/`, `script/西北北区/药王谷/` và
+  `script/西北北区/黄河源头/` thuộc phạm vi Côn Lôn), nên các file này lấy từ
+  `data/server/` (bản 6.0).
+- **Lưu ý Include ngoài manifest:** `路人_璇玑子.lua` còn `Include` tĩnh tới
+  `script/task/lv120skill/head.lua` và `script/task/150skilltask/g_task.lua`,
+  `路人_丘英.lua` tới `script/event/springfestival08/allbrother/findnpctask.lua`,
+  và `路人_童夕颜.lua` tới `script/misc/eventsys/eventsys.lua` (có sẵn ở đích);
+  các task con làm nhiệm vụ Côn Lôn cần lọc bỏ menu đời sau, giữ nguyên phạm vi
+  `#560` không sửa logic nhiệm vụ.
+- **Map `228` (Hậu sơn Côn Lôn):** vào qua NPC `路人_邵玉飞.lua` / `路人_鱼素真.lua`
+  tại map `131`, rời về `131` qua trap `昆仑后山/trap/离开.lua`.
+
+---
+
 ## Đồng bộ động luyện công Hoàng Hà và Dược Vương Cốc (#365)
 
 Phạm vi: 12 map luyện công `123` (Lão Hổ động, 75), `124` (Cán Viên động, 95),
-`142-144` (Dược Vương động tầng 2–4, 75/85/95), `146-152` (Tuyết Báo động tầng
-2–8, 35/55/65/75/85/85/95). Không mở Lưu Tiên động `125-130` (`#283`).
+`142-144` (Dược Vương động tầng 2-4, 75/85/95), `146-152` (Tuyết Báo động tầng
+2-8, 35/55/65/75/85/85/95). Không mở Lưu Tiên động `125-130` (`#283`).
 
 ```sh
-python scripts/sync_huanghe_yaowang_maps.py --check
-python scripts/sync_huanghe_yaowang_maps.py <SHXT 2006> <server 6.0>
-python -m unittest scripts/test_sync_huanghe_yaowang_maps.py
+python3 scripts/sync_huanghe_yaowang_maps.py --check
+python3 scripts/sync_huanghe_yaowang_maps.py <SHXT 2006> <server 6.0>
+python3 -m unittest scripts/test_sync_huanghe_yaowang_maps.py
 cargo test -p gameserver huanghe_yaowang_map_tests
 ```
 
 - **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` từ client SHXT
-  2006 (`data/client/`). Các file `_Region_S.dat` và 93 script khu vực
-  (`script/西北北区/黄河源头/`: 44 file, `script/西北北区/药王谷/`: 49 file)
-  không có ở client nên lấy từ `data/server/` (bản 6.0).
+  2006 (`data/client/`). Khi đầu vào có `package.ini`, script gọi `pak-export`
+  để trích `_Region_S.dat` từ `maps.pak` của server 6.0 (theo mẫu
+  `scripts/sync_thuy_yen.py`); với cây đã giải nén thì sao chép trực tiếp.
 - **An toàn lối sang `125-130`:** `cb_new_world` kiểm tra map đã tải; khi `125`
   chưa nạp, người chơi giữ nguyên ở map `122` và nhận thông báo chưa tải map.
+- **Danh sách 93 script khu vực lấy từ server 6.0** (không có ở client SHXT 2006):
+  - `script/西北北区/黄河源头/` (44 file):
+    - `留仙洞一层/npc/战斗_kll60_中原山贼首领.lua`, `留仙洞一层/trap/留仙洞一层1to黄河源头4.lua`, `留仙洞一层/trap/留仙洞一层2to黄河源头5.lua`, `留仙洞一层/trap/留仙洞一层4to留仙洞二层1.lua`, `留仙洞一层/trap/留仙洞一层5to留仙洞二层2.lua`, `留仙洞一层/trap/留仙洞一层6to留仙洞二层3.lua`
+    - `留仙洞二层/npc/战斗_kll60_西南山贼首领.lua`, `留仙洞二层/trap/留仙洞二层1to留仙洞一层4.lua`, `留仙洞二层/trap/留仙洞二层2to留仙洞一层5.lua`, `留仙洞二层/trap/留仙洞二层3to留仙洞一层6.lua`, `留仙洞二层/trap/留仙洞二层4to留仙洞三层1.lua`, `留仙洞二层/trap/留仙洞二层5to留仙洞三层2.lua`
+    - `留仙洞三层/npc/战斗_kll60_江南山贼首领.lua`, `留仙洞三层/trap/留仙洞三层1to留仙洞二层4.lua`, `留仙洞三层/trap/留仙洞三层2to留仙洞二层5.lua`, `留仙洞三层/trap/留仙洞三层3to留仙洞四层1.lua`, `留仙洞三层/trap/留仙洞三层4to留仙洞四层2.lua`, `留仙洞三层/trap/留仙洞三层5to留仙洞四层3.lua`
+    - `留仙洞四层/npc/战斗_kll60_西北山贼首领.lua`, `留仙洞四层/trap/留仙洞四层1to留仙洞三层3.lua`, `留仙洞四层/trap/留仙洞四层2to留仙洞三层4.lua`, `留仙洞四层/trap/留仙洞四层3to留仙洞三层5.lua`, `留仙洞四层/trap/留仙洞四层4to留仙洞五层1.lua`, `留仙洞四层/trap/留仙洞四层5to留仙洞五层2.lua`
+    - `留仙洞五层/npc/战斗_kll60_山贼首领.lua`, `留仙洞五层/trap/留仙洞五层1to留仙洞四层4.lua`, `留仙洞五层/trap/留仙洞五层2to留仙洞四层5.lua`, `留仙洞五层/trap/留仙洞五层3to留仙洞六层.lua`
+    - `留仙洞六层/obj/捡拾_kll60_宝箱.lua`, `留仙洞六层/trap/留仙洞六层to留仙洞五层3.lua`
+    - `老虎洞迷宫/trap/老虎洞迷宫1to黄河源头1.lua`, `老虎洞迷宫/trap/老虎洞迷宫2to轩辕洞迷宫3.lua`
+    - `轩辕洞迷宫/trap/轩辕洞迷宫1to黄河源头2.lua`, `轩辕洞迷宫/trap/轩辕洞迷宫2to黄河源头3.lua`, `轩辕洞迷宫/trap/轩辕洞迷宫3to老虎洞迷宫2.lua`
+    - `黄河源头/npc/战斗_雪豹王.lua`, `黄河源头/npc/路人_kll60_老者.lua`, `黄河源头/obj/路标_黄河源头to龙门镇.lua`, `黄河源头/trap/黄河源头1to老虎洞迷宫1.lua`, `黄河源头/trap/黄河源头2to轩辕洞迷宫1.lua`, `黄河源头/trap/黄河源头3to轩辕洞迷宫2.lua`, `黄河源头/trap/黄河源头4to留仙洞一层1.lua`, `黄河源头/trap/黄河源头5to留仙洞一层2.lua`, `黄河源头/trap/黄河源头to龙门镇.lua`
+  - `script/西北北区/药王谷/` (49 file):
+    - `药王洞一层/npc/战斗_kll20_土匪.lua`, `药王洞一层/trap/药王洞一层1to药王谷2.lua`, `药王洞一层/trap/药王洞一层2to药王洞二层2.lua`, `药王洞一层/trap/药王洞一层3to药王洞二层3.lua`, `药王洞一层/trap/药王洞一层4to药王洞二层4.lua`, `药王洞一层/trap/药王洞一层5to药王洞二层5.lua`, `药王洞一层/trap/药王洞一层6to药王洞三层1.lua`
+    - `药王洞二层/trap/药王洞二层1to药王谷3.lua`, `药王洞二层/trap/药王洞二层2to药王洞一层2.lua`, `药王洞二层/trap/药王洞二层3to药王洞一层3.lua`, `药王洞二层/trap/药王洞二层4to药王洞一层4.lua`, `药王洞二层/trap/药王洞二层5to药王洞一层5.lua`
+    - `药王洞三层/trap/药王洞三层1to药王洞一层6.lua`, `药王洞三层/trap/药王洞三层2to药王洞三层3.lua`, `药王洞三层/trap/药王洞三层3to药王洞三层2.lua`, `药王洞三层/trap/药王洞三层4to药王洞四层1.lua`, `药王洞三层/trap/药王洞三层5to药王洞四层2.lua`
+    - `药王洞四层/npc/战斗_穿山.lua`, `药王洞四层/trap/药王洞四层1to药王洞三层4.lua`, `药王洞四层/trap/药王洞四层2to药王洞三层5.lua`
+    - `药王谷/npc/战斗_kll10_动物.lua`, `药王谷/npc/洗潜能的道士.lua`, `药王谷/obj/路标_药王谷to龙门镇.lua`, `药王谷/trap/药王谷1to雪豹洞一层1.lua`, `药王谷/trap/药王谷2to药王洞一层1.lua`, `药王谷/trap/药王谷3to药王洞二层1.lua`, `药王谷/trap/药王谷to龙门镇.lua`
+    - `雪豹洞一层/npc/战斗_kll30_雪豹.lua`, `雪豹洞一层/trap/雪豹洞一层1to药王谷1.lua`, `雪豹洞一层/trap/雪豹洞一层2to雪豹洞二层1.lua`, `雪豹洞一层/trap/雪豹洞一层3to雪豹洞四层1.lua`, `雪豹洞一层/trap/雪豹洞一层4to雪豹洞八层1.lua`
+    - `雪豹洞二层/trap/雪豹洞二层1to雪豹洞一层2.lua`, `雪豹洞二层/trap/雪豹洞二层2to雪豹洞六层1.lua`, `雪豹洞二层/trap/雪豹洞二层3to雪豹洞八层1.lua`, `雪豹洞二层/trap/雪豹洞二层4to雪豹洞八层1.lua`
+    - `雪豹洞三层/trap/雪豹洞三层1to雪豹洞四层2.lua`, `雪豹洞三层/trap/雪豹洞三层2to雪豹洞五层1.lua`
+    - `雪豹洞四层/trap/雪豹洞四层1to雪豹洞一层3.lua`, `雪豹洞四层/trap/雪豹洞四层2to雪豹洞三层1.lua`, `雪豹洞四层/trap/雪豹洞四层3to雪豹洞二层1.lua`, `雪豹洞四层/trap/雪豹洞四层4to雪豹洞八层1.lua`
+    - `雪豹洞五层/trap/雪豹洞五层1to雪豹洞三层2.lua`
+    - `雪豹洞六层/trap/雪豹洞六层1to雪豹洞二层2.lua`
+    - `雪豹洞七层/trap/雪豹洞七层1to雪豹洞八层2.lua`
+    - `雪豹洞八层/trap/雪豹洞八层1to雪豹洞一层4.lua`, `雪豹洞八层/trap/雪豹洞八层2to雪豹洞七层1.lua`, `雪豹洞八层/trap/雪豹洞八层3to雪豹洞二层1.lua`, `雪豹洞八层/trap/雪豹洞八层4to雪豹洞二层1.lua`

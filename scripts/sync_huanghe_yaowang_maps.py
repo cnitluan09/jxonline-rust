@@ -15,9 +15,11 @@ chỉ bổ sung map còn thiếu và tăng Count.
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,17 +67,45 @@ class SyncError(Exception):
     pass
 
 
+def real_name(name: str) -> str:
+    """Tên file GBK thô (Linux) hoặc UTF-8 -> tên Unicode."""
+    raw = os.fsencode(name)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
 def find_ci(base: Path, rel: str) -> Path:
     cur = base
     for part in rel.replace("\\", "/").split("/"):
         if not part:
             continue
         if cur.is_dir():
-            hit = next((p for p in cur.iterdir() if p.name.casefold() == part.casefold()), None)
+            hit = next((p for p in cur.iterdir() if real_name(p.name).casefold() == part.casefold()), None)
             cur = hit if hit is not None else cur / part
         else:
             cur = cur / part
     return cur
+
+
+def has_region_ci(map_dir: Path, suffix: str) -> bool:
+    if not map_dir.is_dir():
+        return False
+    low = suffix.lower()
+    return any(p.is_file() and real_name(p.name).lower().endswith(low) for p in map_dir.rglob("*"))
+
+
+def export_maps(shxt: Path, jx60: Path, maps: list[int], out: Path) -> None:
+    """Trích xuất địa hình từ client SHXT 2006 và vùng server từ maps.pak 6.0 qua pak-export."""
+    env = os.environ | {
+        "JX_OUT_ROOT": str(out),
+        "JX_GAME_ROOT": str(shxt),
+        "JX_SERVER_ROOT": str(jx60),
+    }
+    cmd = ["cargo", "run", "--release", "-p", "pak-export", "--", "map", *map(str, maps)]
+    if subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode != 0:
+        raise SyncError("pak-export không xuất được map từ package.ini / maps.pak")
 
 
 def parse_worldset(raw: bytes) -> tuple[int, list[tuple[int, int]]]:
@@ -108,7 +138,7 @@ def add_worlds(raw: bytes, map_ids: list[int]) -> tuple[bytes, list[int]]:
     eol = b"\r\n" if b"\r\n" in raw else b"\n"
     matches = list(re.finditer(rb"(?mi)^World\d+\s*=[^\r\n]*", raw))
     last = matches[-1]
-    extra = b"".join(eol + f"World{count + i:02d}={mid}".encode() for i, mid in enumerate(missing))
+    extra = b"".join(eol + f"World{count + i}={mid}".encode() for i, mid in enumerate(missing))
     updated = raw[: last.end()] + extra + raw[last.end() :]
     updated, n = re.subn(
         rb"(?mi)^(Count\s*=\s*)\d+",
@@ -145,9 +175,13 @@ def copy_scripts(dst_server: Path, src_server: Path) -> tuple[int, int]:
     for rel_dir in SCRIPT_DIRS:
         src_dir = find_ci(src_server, rel_dir)
         if not src_dir.is_dir():
-            continue
-        for src in sorted(src_dir.rglob("*.lua")):
-            rel = src.relative_to(src_dir).as_posix()
+            raise SyncError(f"Không tìm thấy thư mục script {rel_dir} trong {src_server}")
+        for src in sorted(src_dir.rglob("*")):
+            if not src.is_file():
+                continue
+            rel = "/".join(real_name(part) for part in src.relative_to(src_dir).parts)
+            if not rel.lower().endswith(".lua"):
+                continue
             dst = find_ci(dst_server, f"{rel_dir}/{rel}")
             if dst.is_file():
                 kept += 1
@@ -161,6 +195,7 @@ def copy_scripts(dst_server: Path, src_server: Path) -> tuple[int, int]:
 
 def copy_map_files(src_root: Path, dst_root: Path, suffix: str) -> int:
     copied = 0
+    low = suffix.lower()
     for rel in MAP_PATHS.values():
         s_wor = find_ci(src_root, f"maps/{rel}.wor")
         d_wor = find_ci(dst_root, f"maps/{rel}.wor")
@@ -172,8 +207,9 @@ def copy_map_files(src_root: Path, dst_root: Path, suffix: str) -> int:
         d_dir = find_ci(dst_root, f"maps/{rel}")
         if s_dir.is_dir():
             for p in sorted(s_dir.rglob("*")):
-                if p.is_file() and p.name.lower().endswith(suffix):
-                    target = d_dir / p.relative_to(s_dir)
+                if p.is_file() and real_name(p.name).lower().endswith(low):
+                    rel_parts = [real_name(part) for part in p.relative_to(s_dir).parts]
+                    target = d_dir.joinpath(*rel_parts)
                     if not target.is_file():
                         target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(p, target)
@@ -205,11 +241,31 @@ def sync(data_root: Path, *, check_only: bool = False, shxt_dir: Path | None = N
     copied_map_c = copied_map_s = copied_lua = kept_lua = 0
     registered: list[int] = []
     if not check_only:
-        if shxt_dir is not None:
-            copied_map_c = copy_map_files(shxt_dir, dst_client, "_region_c.dat")
         if server_dir is not None:
-            copied_map_s = copy_map_files(server_dir, dst_server, "_region_s.dat")
+            for rel_dir in SCRIPT_DIRS:
+                if not find_ci(server_dir, rel_dir).is_dir():
+                    raise SyncError(f"Không tìm thấy thư mục script {rel_dir} trong {server_dir}")
+        use_pak = (
+            shxt_dir is not None
+            and server_dir is not None
+            and find_ci(shxt_dir, "package.ini").is_file()
+            and find_ci(server_dir, "package.ini").is_file()
+        )
+        if use_pak:
+            export_maps(shxt_dir, server_dir, MAPS, data_root)
+        else:
+            if shxt_dir is not None:
+                copied_map_c = copy_map_files(shxt_dir, dst_client, "_region_c.dat")
+            if server_dir is not None:
+                copied_map_s = copy_map_files(server_dir, dst_server, "_region_s.dat")
+        if server_dir is not None:
             copied_lua, kept_lua = copy_scripts(dst_server, server_dir)
+
+    missing_s = [m for m, rel in MAP_PATHS.items() if not has_region_ci(find_ci(dst_server, f"maps/{rel}"), "_region_s.dat")]
+    missing_c = [m for m, rel in MAP_PATHS.items() if not has_region_ci(find_ci(dst_client, f"maps/{rel}"), "_region_c.dat")]
+
+    # Chỉ bật map trong WorldSet.ini sau cùng khi đủ vùng cả server lẫn client.
+    if not check_only and not missing_s and not missing_c:
         old_ws = ws_path.read_bytes()
         new_ws, registered = add_worlds(old_ws, MAPS)
         if new_ws != old_ws:
@@ -218,8 +274,6 @@ def sync(data_root: Path, *, check_only: bool = False, shxt_dir: Path | None = N
     _, entries = parse_worldset(ws_path.read_bytes())
     ws_set = {mid for _, mid in entries}
     missing_ws = [m for m in MAPS if m not in ws_set]
-    missing_s = [m for m, rel in MAP_PATHS.items() if not any(find_ci(dst_server, f"maps/{rel}").rglob("*_region_s.dat"))]
-    missing_c = [m for m, rel in MAP_PATHS.items() if not any(find_ci(dst_client, f"maps/{rel}").rglob("*_region_c.dat"))]
     post_shxt = scan_post_shxt(dst_server)
     return {
         "missing_ws": missing_ws,
