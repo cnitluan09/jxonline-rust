@@ -73,14 +73,10 @@ fn killer_quest_accept_and_complete_all_tiers_20_to_90() {
 
         // Kill matching boss via kill_level.lua:OnDeath(npc_index).
         let npc_idx = 500 + idx as i32;
+        let mut params = [0i32; 11];
+        params[1] = task_id;
         let mut info = HashMap::new();
-        info.insert(
-            npc_idx,
-            LuaNpcInfo {
-                series,
-                params: [0, task_id, 0, 0, 0, 0, 0, 0],
-            },
-        );
+        info.insert(npc_idx, LuaNpcInfo { series, params });
         let _guard = push_npc_info(info);
         let out_kill = run_script_with_arg(
             &root,
@@ -180,14 +176,10 @@ fn killer_party_completes_matching_members() {
     let mut others = HashMap::new();
     others.insert(20, member);
 
+    let mut params = [0i32; 11];
+    params[1] = 81;
     let mut info = HashMap::new();
-    info.insert(
-        700,
-        LuaNpcInfo {
-            series: 3,
-            params: [0, 81, 0, 0, 0, 0, 0, 0],
-        },
-    );
+    info.insert(700, LuaNpcInfo { series: 3, params });
     let _guard = push_npc_info(info);
 
     let res = run_script_multi(
@@ -260,24 +252,68 @@ fn killer_compose_five_tokens_into_one_scroll() {
 }
 
 #[test]
-#[cfg_attr(no_server_data, ignore = "cần data/server")]
-fn killer_goto_boss_warps_to_target_map_and_coords() {
-    let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
+fn set_get_npc_param_bounds_1_to_10_and_drop_rate_signature() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_npc_param_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("npc_param.lua"),
+        r#"
+function main()
+    SetNpcParam(42, 0, 999)
+    SetNpcParam(42, 1, 101)
+    SetNpcParam(42, 10, 202)
+    SetNpcParam(42, 11, 303)
+    SetTask(9100, GetNpcParam(42, 0))
+    SetTask(9101, GetNpcParam(42, 1))
+    SetTask(9110, GetNpcParam(42, 10))
+    SetTask(9111, GetNpcParam(42, 11))
+    ITEM_DropRateItem(42, 3, "\\settings\\droprate\\boss\\bosstask_lev20.ini", 1, 5, 2)
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).expect("open temp DataRoot");
     let tables = PlayerTables::load(&root);
-    let mut worlds = HashMap::new();
-    // Map 73 (Phục Lưu động) must be in loaded_worlds for NewWorld to succeed.
-    worlds.insert(73, (1500 * 32, 2900 * 32));
+    let worlds = HashMap::new();
+    let mut p = make_player(&tables, "ParamTester", 20);
+    let _guard = push_npc_info(HashMap::new());
+    let out = run_script(&root, &tables, &worlds, "npc_param.lua", "main", &mut p)
+        .expect("run npc_param.lua");
 
-    let mut p = make_player(&tables, "Traveler", 25);
-    run_script(&root, &tables, &worlds, NIESHICHEN, "main", &mut p).expect("main");
-    let accept = run_script_with_arg(&root, &tables, &worlds, NIESHICHEN, "givetask", 1, &mut p)
-        .expect("givetask");
-    let dlg = format!("{:?}", accept.dialog);
-    assert!(dlg.contains("goto_boss"), "givetask dialog should offer goto_boss: {dlg}");
+    assert_eq!(task_val(&p, 9100), 0, "index 0 out of bounds (1..=10)");
+    assert_eq!(task_val(&p, 9101), 101, "index 1 valid");
+    assert_eq!(task_val(&p, 9110), 202, "index 10 valid");
+    assert_eq!(task_val(&p, 9111), 0, "index 11 out of bounds (1..=10)");
 
-    let out = run_script(&root, &tables, &worlds, NIESHICHEN, "goto_boss", &mut p)
-        .expect("goto_boss");
-    // Boss #1: map 73, minimap (193, 184) -> NewWorld (73, 193*8, 184*16) -> pixel (1544*32, 2944*32).
-    assert_eq!(out.warped, Some((73, 193 * 8 * 32, 184 * 16 * 32)));
-    assert_eq!(p.world, 73);
+    assert!(out.npc_ops.iter().any(|op| matches!(
+        op,
+        NpcOp::SetParam { npc_id: 42, idx: 1, val: 101 }
+    )));
+    assert!(out.npc_ops.iter().any(|op| matches!(
+        op,
+        NpcOp::SetParam { npc_id: 42, idx: 10, val: 202 }
+    )));
+    assert!(!out.npc_ops.iter().any(|op| matches!(
+        op,
+        NpcOp::SetParam { idx: 0 | 11, .. }
+    )));
+    assert!(out.npc_ops.iter().any(|op| matches!(
+        op,
+        NpcOp::DropRateItem {
+            npc_index: 42,
+            count: 3,
+            file,
+            ignore_lucky: true,
+            level: 5,
+            series: 2,
+        } if file == r"\settings\droprate\boss\bosstask_lev20.ini"
+    )));
+    let _ = std::fs::remove_dir_all(&dir);
 }

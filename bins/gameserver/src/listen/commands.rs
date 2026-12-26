@@ -847,6 +847,12 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         Some((i + 1, pid, mem.group))
                     })
                     .collect();
+                let member_params: HashMap<usize, (i32, i32)> = m
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, slot)| slot.as_ref().map(|mem| (i + 1, (mem.param1, mem.param2))))
+                    .collect();
                 let timers = m
                     .timers
                     .iter()
@@ -860,6 +866,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         values: m.values.to_vec(),
                         strings: m.strings.clone(),
                         members,
+                        member_params,
                         timers,
                     },
                 )
@@ -1092,6 +1099,17 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                             msgs.push((acct_name.to_string(), format!("msg {msg}\n")));
                         }
                     }
+                    crate::lua_vm::MissionOp::SetParam {
+                        world_id,
+                        mission_id,
+                        msd_idx,
+                        param_idx,
+                        val,
+                    } => {
+                        if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                            m.set_param(*msd_idx, *param_idx, *val);
+                        }
+                    }
                 }
             }
             for (wid, mid) in close_after_hook {
@@ -1110,6 +1128,14 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     }
 
     if !outcome.npc_ops.is_empty() {
+        let player_luck = world
+            .accounts
+            .lock()
+            .expect("accounts")
+            .get(acct_name)
+            .and_then(|a| a.role.as_ref())
+            .map(|r| r.stats.lucky())
+            .unwrap_or(0);
         let mut remaining_script_news = outcome.global_news_count();
         let mut missing_boss_spawns: Vec<(i32, String)> = Vec::new();
         let mut npcs = world.npcs.lock().expect("npcs");
@@ -1139,7 +1165,106 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         n.script = script.clone();
                     }
                 }
-                crate::lua_vm::NpcOp::DropRateItem { .. } => {}
+                crate::lua_vm::NpcOp::Hide { world_id, name, frames } => {
+                    for n in npcs.iter_mut() {
+                        if n.world == *world_id && n.name == *name {
+                            if *frames == 0 {
+                                n.state = NpcState::Stand;
+                            } else {
+                                n.state = NpcState::Dead {
+                                    death_tick: now.saturating_sub(46),
+                                    revive_at: now.saturating_add(*frames),
+                                };
+                                n.aggro = None;
+                            }
+                        }
+                    }
+                }
+                crate::lua_vm::NpcOp::SetParam { npc_id, idx, val } => {
+                    if *npc_id > 0 && (1..=10).contains(idx) {
+                        world
+                            .npc_script_params
+                            .lock()
+                            .expect("npc_script_params")
+                            .entry(*npc_id as u32)
+                            .or_insert([0; 11])[*idx as usize] = *val;
+                    }
+                }
+                crate::lua_vm::NpcOp::DropRateItem {
+                    npc_index,
+                    count,
+                    file,
+                    ignore_lucky,
+                    level,
+                    series,
+                } => {
+                    if *npc_index > 0 && *count > 0 && !file.is_empty() {
+                        if let Some((nw, nx, ny, nlevel, nseries)) = npcs
+                            .iter()
+                            .find(|n| n.id == *npc_index as u32)
+                            .map(|n| (n.world, n.x, n.y, n.level, n.series))
+                        {
+                            let df = Some(file.as_str());
+                            let rolls = (*count).clamp(0, 32) as u64;
+                            let belong_until = now.saturating_add(crate::item::OBJ_BELONG_TIME_TICKS);
+                            let base_seed = now ^ ((*npc_index as u64) << 16) ^ (nx as u64);
+                            let luck = if *ignore_lucky { 0 } else { player_luck };
+                            let eff_level = if *level > 0 { *level } else { nlevel as i32 };
+                            let eff_series = if (0..=4).contains(series) {
+                                *series as u8
+                            } else {
+                                nseries
+                            };
+                            let mut to_spawn = Vec::new();
+                            for i in 0..rolls {
+                                let iter_seed =
+                                    base_seed.wrapping_add(i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                                let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                                if let Some(item) = world
+                                    .item_catalog
+                                    .roll_equip_drop_for_world_with_luck_and_series(
+                                        nw,
+                                        df,
+                                        eff_level as i16,
+                                        eff_series,
+                                        luck,
+                                        uid,
+                                        iter_seed,
+                                    )
+                                {
+                                    let scatter_angle = (i as f64) * 2.399963229728653;
+                                    let scatter_r = if i == 0 {
+                                        0.0
+                                    } else {
+                                        24.0 + ((i % 3) as f64) * 14.0
+                                    };
+                                    let gx = nx + (scatter_r * scatter_angle.cos()) as i32;
+                                    let gy = ny + (scatter_r * scatter_angle.sin()) as i32;
+                                    let mut g = crate::item::GroundItem {
+                                        id: uid,
+                                        world: nw,
+                                        x: gx,
+                                        y: gy,
+                                        spawned_tick: now,
+                                        owner: (!acct_name.is_empty())
+                                            .then(|| acct_name.to_string()),
+                                        belong_until,
+                                        life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
+                                        kind: crate::item::GroundKind::Item(item),
+                                    };
+                                    g.life_ticks = world.item_catalog.obj_lifetime(g.obj_idx());
+                                    to_spawn.push(g);
+                                }
+                            }
+                            if !to_spawn.is_empty() {
+                                // Release `npcs` before locking `ground_items` (strict lock order).
+                                drop(npcs);
+                                world.ground_items.lock().expect("ground_items").extend(to_spawn);
+                                npcs = world.npcs.lock().expect("npcs");
+                            }
+                        }
+                    }
+                }
                 crate::lua_vm::NpcOp::Add {
                     template_id,
                     level,
@@ -1237,6 +1362,8 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         next_attack_tick: 0,
                         patrol_target: None,
                         next_patrol_tick: now + 18,
+                        next_ai_tick: 0,
+                        patrol_is_chase: false,
                         status: crate::combat::CombatStatus {
                             poison_interval: 10,
                             ..Default::default()
@@ -3205,6 +3332,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                if role.stats.forbid_change_pk {
+                    return "msg Hiện tại không thể thay đổi trạng thái PK!\nfail pk_forbidden\n".to_string();
+                }
                 let cur = role.stats.pk_mode;
                 let next = match arg {
                     Some(m) if m <= 2 => m,
@@ -3570,8 +3700,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             role.dialog = Some(ActiveDialog::AdminCard(dialog));
                             return "dlg_close\nfail admin_card_denied\n".into();
                         }
-                        let (reply, changed) = crate::admin_card::choose(role, world, &name, dialog, idx);
+                        let (reply, changed, global_news) =
+                            crate::admin_card::choose(role, world, &name, dialog, idx);
                         drop(accounts);
+                        if let Some(news) = global_news {
+                            broadcast_global_news(world, &news);
+                        }
                         if changed {
                             save_account_snapshot(world, &name);
                         }
@@ -3950,6 +4084,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
+            // Snapshot cast animation duration BEFORE applying the buff state, matching
+            // `KNpc::DoOrdinSkill` (`0x0809c160`), which computes
+            // `nTotalFrame = m_CastFrame * 100 / (m_CurrentCastSpeed + 100)` before
+            // `KNpc::OnSkill` (`0x0809bdb0`) -> `KSkill::Cast` activates the buff.
+            let cdur = role
+                .stats
+                .attack_interval_ms(&world.player_tables, skill_id)
+                .clamp(220, 1200) as u32;
             let msg = if is_aura {
                 if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
                     role.active_aura = Some((skill_id, lv));
@@ -3969,6 +4111,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             } else {
                 if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
+                if role.stats.move_state == MoveState::Sit {
+                    role.stats.move_state = MoveState::Stand;
                 }
                 if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
                     role.pending_msgs
@@ -4032,15 +4177,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 }
             };
-            let (cx, cy, cworld, cdir, cdur) = (
-                role.x,
-                role.y,
-                role.world,
-                role.dir,
-                role.stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
-                    .clamp(220, 1200) as u32,
-            );
+            let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
             let out = format!(
                 "msg {msg}\n{}ok cast {skill_id}\n",
                 role.stats.stat_line_with_curse(

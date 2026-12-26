@@ -11,10 +11,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// FNV-1a 32-bit: protocol id of a player account, same hash the client already uses.
+/// FNV-1a 32-bit: protocol id of a player account, matching client `fnv1a_acct`.
 pub fn fnv1a(s: &str) -> u32 {
     let mut hash: u32 = 2166136261;
-    for b in s.as_bytes() {
+    for b in s.trim().to_ascii_lowercase().as_bytes() {
         hash ^= *b as u32;
         hash = hash.wrapping_mul(16777619);
     }
@@ -671,5 +671,10 @@ mod tests {
         assert_eq!(m.reply("t0", "a", true, &lookup(&w)).unwrap_err().code, "team_no_invite");
         assert_eq!(m.reply("t1", "a", true, &lookup(&w)).unwrap_err().code, "team_no_invite");
         m.reply("t8", "a", true, &lookup(&w)).unwrap();
+    }
+
+    #[test]
+    fn fnv1a_normalizes_case_and_whitespace() {
+        assert_eq!(fnv1a("  Alice "), fnv1a("alice"));
     }
 }

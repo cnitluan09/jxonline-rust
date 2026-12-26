@@ -819,6 +819,7 @@ pub(crate) struct World {
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
     map_objs: Vec<MapObjInstance>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
+    pub(crate) npc_templates: NpcTemplateTable,
     pub(crate) item_catalog: ItemCatalog,
     /// `[Repair]` scaling parameters loaded from `settings/item/ABradeRate.ini`.
     pub(crate) repair_params: crate::item::RepairParams,
@@ -832,6 +833,9 @@ pub(crate) struct World {
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
     pub(crate) missions: Mutex<crate::mission::MissionManager>,
+    /// Per-NPC script parameters (`1..=10`), matching `KNpc::m_nScriptParam`
+    /// (`Lua_GetNpcScriptParam` `0x081d5890`, `Lua_SetNpcScriptParam` `0x081d5350`).
+    pub(crate) npc_script_params: Mutex<HashMap<u32, [i32; 11]>>,
     /// In-flight ranged/thrown projectiles awaiting impact at `impact_tick` (18 FPS).
     pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// Active tick-by-tick simulated missiles (radial rings, etc., 18 FPS).
@@ -984,6 +988,7 @@ pub fn serve(
         npcs: Mutex::new(npc_instances),
         map_objs,
         gold_templates,
+        npc_templates: templates,
         item_catalog,
         repair_params,
         ground_items: Mutex::new(Vec::new()),
@@ -991,6 +996,7 @@ pub fn serve(
         trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(mission_mgr),
+        npc_script_params: Default::default(),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
         pending_melee: Mutex::new(Vec::new()),
@@ -1015,6 +1021,7 @@ pub fn serve(
     let started = Instant::now();
     let mut next_tick = started;
     let mut npc_projectiles: Vec<crate::combat::PendingNpcProjectile> = Vec::new();
+    let mut pending_npc_casts: Vec<crate::combat::PendingNpcSkillCast> = Vec::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1171,10 +1178,11 @@ pub fn serve(
                         &world.next_uid,
                         &team_leaders,
                     ));
-                    d.extend(crate::combat::tick_npcs_with_skills(
+                    d.extend(crate::combat::tick_npcs_with_skill_casts(
                         now,
                         Some(&root),
                         &mut npc_projectiles,
+                        Some(&mut pending_npc_casts),
                         &mut accounts,
                         &mut npcs,
                         &world.gold_templates,
@@ -1222,6 +1230,9 @@ pub fn serve(
             tick_projectiles(&world, now);
             tick_pending_melee(&world, now);
             tick_pending_casts(&world, now);
+            for cast in pending_npc_casts.drain(..) {
+                combat_tick::spawn_npc_skill_missiles(&world, &cast, 0, now);
+            }
             tick_missiles(&world, now);
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
