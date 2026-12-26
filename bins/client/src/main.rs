@@ -7,6 +7,7 @@
 mod audio;
 mod bag_layout;
 mod bitmap_font;
+mod cave_map;
 mod char_ui;
 mod chat_emotes;
 mod chat_ui;
@@ -766,7 +767,7 @@ fn main() {
                         dialog_ui::update_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
                         jx_features::update_shop_ui,
                         jx_features::update_shop_confirm_ui,
-                        jx_features::update_world_map,
+                        (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
                         (store_box_ui::update_store_box, enchase_ui::update_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>), trade_ui::update_trade, ktc_ui::update_ktc).chain(),
                         quest_ui::update_quest_input,
@@ -2070,6 +2071,7 @@ fn enter_game(
     quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
     rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
+    cave_map::spawn_cave_map_ui(&mut commands, &files, &mut images);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);

@@ -67,6 +67,16 @@ client hoặc chứng minh mọi producer/callback đã chạy. Nội dung task 
 lọc menu/hook và phần thưởng thuộc các issue triển khai; không chuyển logic Lua
 sang Rust hoặc thay dữ liệu phái khác trong PR nền.
 
+## Bản đồ sơn động (nút `[CaveMapBtn]` dưới minimap)
+
+Cửa sổ `bins/client/src/cave_map.rs` cần ba file trong `data/client`, `pak-export client` rồi `spr` xuất từ pak client:
+
+- `ui/ui3/小地图_山洞地图版.ini`: kích thước và đường dẫn ảnh.
+- `spr/Ui3/小地图/打怪向导山洞图.spr`: ảnh "Phân bố các mê cung sơn động".
+- `settings/cavelist.ini`: vị trí mũi tên theo map, `<map_id>_MapPos=x,y`.
+
+Thiếu ảnh thì client ẩn nút; thiếu `cavelist.ini` thì chỉ mất mũi tên.
+
 ## Hồi quy nhập môn Ngũ Độc và phòng môn phái (#394)
 
 Test `sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step` chạy
