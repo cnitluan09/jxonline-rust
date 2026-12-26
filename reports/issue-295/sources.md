@@ -56,7 +56,7 @@
 
 47/47 đường dẫn có trong runtime; không lấy thêm dump hay sửa script. Các script NPC/quái/obj/trap thiếu ở cây client SHXT nên test dùng bản runtime đã đồng bộ. Riêng `script/global/skills_table.lua` có ở cả hai cây: test thưởng phải chạy đúng file runtime mà GameServer đang dùng sau #139, không thay nó bằng bản client và không chép thêm bản server ngoài vào.
 
-## SHA-256 runtime trước khi test
+## SHA-256 runtime tại thời điểm ghi report
 
 | File dưới data/server | SHA-256 |
 |---|---|

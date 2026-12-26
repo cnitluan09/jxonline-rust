@@ -2,7 +2,7 @@
 
 ## Vấn đề
 
-Phần triển khai nhiệm vụ và F12 đã merge ở PR #139. Issue còn điều kiện đi hết chuỗi trực tiếp trong client. Đây là report kiểm chứng trên main `20de83a`, không thêm lại code đã có.
+Phần triển khai nhiệm vụ và F12 đã merge ở PR #139. Issue còn điều kiện đi hết chuỗi trực tiếp trong client. Theo yêu cầu mới của người dùng, phiên này chốt ở test case và kiểm thử tự động; không coi đó là đã đi hết chuỗi trong game. Report dựa trên main `20de83a`, không thêm lại code đã có.
 
 ## Môi trường và thao tác chuẩn bị
 
@@ -21,7 +21,7 @@ Thêm report, danh sách nguồn, kết quả test và ảnh kiểm chứng. Kh�
 - [x] **Test đi hết chuỗi bằng script thật, từ nhập môn đến thưởng 90.** Test `sect_quests_run_from_the_entry_to_the_level_90_reward` đạt trên dữ liệu thực; kiểm tra đủ 47 script để loại trường hợp thiếu data và thoát sớm. Xem [test](tests.md).
 - [x] **Mọi mục tiêu của F12 có tọa độ, và mọi NPC, quái, vật thể của chuỗi có mặt trên map.** Ba test F12 và `quest_maps_place_each_target_and_connect_both_ways` đạt trên dữ liệu thực.
 - **Chạy script đồng bộ lần hai không đổi gì:** issue đã được đánh dấu đạt từ #139. Phiên này chưa chạy lại công cụ đồng bộ với hai bộ nguồn gốc; không ghi nhận thêm một lần đạt và không ghi đè dữ liệu đang dùng.
-- [ ] **Đã đi hết chuỗi nhiệm vụ trong game.** Đang kiểm tra; mới xác minh nhập môn và phần thưởng cấp 10. Chưa xác nhận thưởng nhiệm vụ 90.
+- [ ] **Đã đi hết chuỗi nhiệm vụ trong game.** Người dùng chốt phạm vi test case; mới có bằng chứng nhập môn và phần thưởng cấp 10. Chưa xác nhận thưởng nhiệm vụ 90.
 
 ## Test case trong game
 
@@ -32,7 +32,7 @@ Mỗi chặng cần quan sát F12 trước/sau và kết quả hội thoại/th�
 | Nhập môn | Nhân vật Thổ đủ cấp, chưa có phái; nói với Võ Đang Đạo Nhân → Gia nhập Võ Đang | Phái Võ Đang; task 5 = 2560; chỉ mở 153, 155 | Đã thấy hội thoại, thông báo gia nhập và F12 cấp 10 |
 | Ký danh | Chưa ở Võ Đang: Thanh Phong → đáy giếng 82 → lấy thùng nước → trả | Byte thấp task 31 = 127, tăng danh vọng | Chưa xác minh trong client |
 | Cấp 10 | Đạo Nhất Chân Nhân → Diệp Tiếp Mỹ → trả lời 3 câu hỏi → nhận thưởng | task 5 = 5120; thêm 152, 151 | RoleDB QA lưu đúng task 5120 và bốn kỹ năng đã mở |
-| Cấp 20 | Diêu Thạch Môn ở Phụ Mẫu điện → Hỏa Lang động 83 → Tạp hóa Tương Dương → sói → giao áo | Thêm 159; task 5 = 7680 | Đang chơi, đã thấy task 5140 (20×256+20), chưa xác nhận hoàn thành |
+| Cấp 20 | Diêu Thạch Môn ở Phụ Mẫu điện → Hỏa Lang động 83 → Tạp hóa Tương Dương → sói → giao áo | Thêm 159; task 5 = 7680 | Đã thấy task 5140 (20×256+20), chưa xác nhận hoàn thành |
 | Cấp 30 | Từ Đại Nhạc → 5 Họa Mi thảo, timer 2 còn hạn → trả | Thêm 164, 158; task 5 = 10240; dừng timer | Chưa xác minh trong client |
 | Cấp 40 | Chu Vân Tuyền → 5 Bạch Ngọc Hổ → Nhuận Nương → thư hồi âm → chưởng môn | Thêm 160; task 5 = 12800 | Chưa xác minh trong client |
 | Cấp 50 | NPC Long Hổ điện → thổ phỉ map 42 → Đặng gia tẩu → trả | 1 vạn lượng nhiệm vụ được giao; thêm 157; task 5 = 15360 | Chưa xác minh trong client |
