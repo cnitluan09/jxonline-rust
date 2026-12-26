@@ -1648,3 +1648,21 @@ Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `d
 | `SetNpcParam` (`Lua_SetNpcScriptParam`) | `0x081d5350` | Chỉ số hợp lệ là **`1..=10`**, ghi `Npc[idx].m_nScriptParam[param]`. | `cb_set_npc_param` (`lua_vm/api/world.rs`), `NpcOp::SetParam` |
 | `NPCINFO_GetSeries` (`Lua_NPCINFO_GetNpcSeries`) | `0x081d5750` | Trả về ngũ hành (`m_Series`) của NPC. | `cb_npcinfo_get_series` (`lua_vm/api/world.rs`) |
 | `ITEM_DropRateItem` (`Lua_ITEM_DropItemFromRate`) | `0x0816aaa0` | Chữ ký `(nNpcIndex, nCount, szDropFile, bIgnoreLucky, nLevel, nSeries)`: tham số 4 là `bIgnoreLucky` (`BOOL`), tham số 5 là `nLevel`. | `cb_item_drop_rate_item`, `NpcOp::DropRateItem` (`listen/commands.rs`) |
+
+---
+
+## Phần 26 - Kết hôn và ly hôn ở Nguyệt Lão (`#362`)
+
+Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::GetMateName(char*)` | `0x080c0db0` | Đọc `m_szMateName` (32 byte) tại `KPlayer + 0x90`. | `player.rs` (`CharacterStats::mate_name`), `jx-role/src/schema.rs` (`RoleData::mate_name`) |
+| `KPlayer::SetMateName(const char*)` | `0x080c1690` | `strncpy(this + 0x90, name, 0x20)` và đặt `0` tại `+0xaf` (tối đa **31 byte**). | `player.rs` (`set_mate_name`, cắt an toàn theo ranh giới UTF-8 `MAX_MATE_NAME_BYTES = 31`) |
+| `LuaGetPlayerMateName` (`GetMateName`) | `0x08123860` | Trả chuỗi `m_szMateName` (`""` khi `PlayerIndex` không hợp lệ). | `lua_vm/api/player.rs` (`cb_get_mate_name`) |
+| `LuaSearchPlayer` (`SearchPlayer`) | `0x08119430` | Gọi `KPlayerSet::FindRole(name)` trả `PlayerIndex` của người chơi đang online, hoặc `0` nếu không có/thiếu đối số. | `lua_vm/api/player.rs` (`cb_search_player`) |
+| `LuaDoMarry` (`DoMarry`) | `0x0811bf30` | Kiểm tra tổ đội có `m_nMemNum == 1` (đúng 2 người: đội trưởng + 1 thành viên), gọi `SetMateName` cho cả hai và gọi `KPlayerChat::MakeMate`. | `lua_vm/api/player.rs` (`cb_do_marry`), `ScriptOutcome::married_pairs` (xóa entry cũ trong `pending_dismiss_mates`) |
+| `LuaDoMarryDismiss` (`UnMarry`) | `0x081232e0` | `0` tham số (ly hôn đơn phương): nếu `GetMateName()` khác rỗng gọi `KPlayerChat::DismissMate(self, mate)`. `>= 1` tham số (đồng thuận): nhận `team_id`, kiểm tra đội đúng 2 người và `strcmp(captain.mate, member.name) == 0` rồi gọi `DismissMate`. | `lua_vm/api/player.rs` (`cb_un_marry`), `listen/commands.rs` (`pending_dismiss_mates`) |
+| `KPlayerChat::MakeMate` / `DismissMate` | `0x081dea60` / `0x081de9c0` | Gửi gói relay `(7, 7, 1, "PR_Mate\n", n1, n2)` và `(7, 10, n1, n2, "PR_Mate\n")` đồng bộ quan hệ phối ngẫu (kể cả khi một bên offline). | `ScriptOutcome::dismissed_offline_mates` + `World::pending_dismiss_mates` (xóa `mate_name` khi phối ngẫu đăng nhập lại). **Giới hạn hiện tại:** `pending_dismiss_mates` chỉ lưu in-memory; nếu server khởi động lại trước khi phối ngẫu offline đăng nhập lại (khi dùng Goddess), thay đổi phía người offline sẽ chưa tự áp dụng lại cho tới khi persist qua Goddess/relay. |
+| `LuaGetCurServerTime` (`GetCurServerTime`) | `0x0811ade0` | Trả Unix timestamp hiện tại tính bằng giây (`time(NULL)`). | `lua_vm/api/player.rs` (`cb_get_cur_server_time`) |
+| `LuaGetTempTaskValue` (`GetTaskTemp`) | `0x081303f0` | Đọc `lua_tonumber(L, lua_gettop(L))` (đối số **cuối cùng** trên stack, khớp cách `月老.lua` gọi `OtherPlayer(His_ID, GetTaskTemp, 0, 5)`). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |

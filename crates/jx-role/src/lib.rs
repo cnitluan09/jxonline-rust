@@ -167,6 +167,7 @@ mod tests {
             timer_task_id: 0,
             timer_rest_frames: 0,
             world_stat: 0,
+            mate_name: String::new(),
             tong_name: String::new(),
             tong_figure: None,
             tong_joined_at_unix: 0,
@@ -375,6 +376,19 @@ mod tests {
         };
         let permit_json = serde_json::to_string(&permit).unwrap();
         assert_eq!(serde_json::from_str::<BishopToGs>(&permit_json).unwrap(), permit);
+    }
+
+    #[test]
+    fn mate_name_round_trips_and_defaults_for_legacy_json() {
+        let mut role = sample_role();
+        role.mate_name = "TiểuMuội".into();
+        let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
+        assert_eq!(back.mate_name, "TiểuMuội");
+
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("mate_name");
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.mate_name, "");
     }
 
     #[test]

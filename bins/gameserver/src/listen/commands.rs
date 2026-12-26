@@ -724,6 +724,39 @@ pub(super) fn run_role_script_arg_at(
     if multi.caller.leave_team {
         crate::team::leave_party(world, acct_name);
     }
+    if !multi.caller.married_pairs.is_empty() {
+        let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
+        for (a, b) in &multi.caller.married_pairs {
+            if pending.get(a).is_some_and(|d| d == b) {
+                pending.remove(a);
+            }
+            if pending.get(b).is_some_and(|d| d == a) {
+                pending.remove(b);
+            }
+        }
+    }
+    if !multi.caller.dismissed_offline_mates.is_empty() {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
+        for (divorcer, offline_mate) in &multi.caller.dismissed_offline_mates {
+            let mut cleared_in_mem = false;
+            for acc in accounts.values_mut() {
+                if acc.active_session.is_none() {
+                    if let Some(r) = acc.role.as_mut() {
+                        if r.name == *offline_mate && r.stats.mate_name == *divorcer {
+                            r.stats.mate_name.clear();
+                            cleared_in_mem = true;
+                        }
+                    }
+                }
+            }
+            // Only enqueue pending dismissal when we couldn't clear in memory, or when
+            // Goddess is enabled (so a later LoadRole from Goddess won't resurrect mate_name).
+            if !cleared_in_mem || world.goddess.is_some() {
+                pending.insert(offline_mate.clone(), divorcer.clone());
+            }
+        }
+    }
     apply_mission_and_npc_ops(world, acct_name, &multi.caller, now);
     let mut others = Vec::with_capacity(multi.others.len());
     for (pid, (view, out)) in multi.others {
@@ -2097,6 +2130,14 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     &world.obstacles,
                     default_spawn,
                 );
+                {
+                    let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
+                    if pending.get(&r.name).is_some_and(|d| d == &r.stats.mate_name) {
+                        r.stats.mate_name.clear();
+                        pending.remove(&r.name);
+                        r.stat_dirty = true;
+                    }
+                }
                 restore_timed_buff_bonuses(world, &mut r.stats);
                 if r.stats.refresh_passives(&world.player_tables, || world.root.lock().expect("root")) {
                     // The saved values were cut to the maximum without the passive skills.

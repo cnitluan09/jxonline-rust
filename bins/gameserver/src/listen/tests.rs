@@ -51,6 +51,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         pending_melee: Default::default(),
         pending_casts: Default::default(),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -303,6 +304,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        pending_dismiss_mates: Default::default(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     world.push_txs.lock().unwrap().insert(1, tx);
@@ -1143,6 +1145,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     pending_melee: Mutex::new(Vec::new()),
     pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
         goddess: None,
@@ -4568,6 +4571,7 @@ end
         pending_melee: Default::default(),
         pending_casts: Default::default(),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -4696,6 +4700,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         pending_melee: Default::default(),
         pending_casts: Default::default(),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -4888,6 +4893,7 @@ end
         pending_melee: Default::default(),
         pending_casts: Default::default(),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -5144,6 +5150,7 @@ end
         pending_melee: Default::default(),
         pending_casts: Default::default(),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -5547,6 +5554,7 @@ end
         pending_melee: Default::default(),
         pending_casts: Default::default(),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -5796,6 +5804,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         pending_melee: Default::default(),
         pending_casts: Default::default(),
         laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
@@ -5881,6 +5890,151 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         assert_eq!(r1.stats.tasks.get(&321).copied(), Some(99), "caller task untouched");
         assert_eq!(r1.stats.cash, 1120, "caller cash untouched");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
+    let dir = std::env::temp_dir().join(format!("jx_test_remarry_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script/global")).unwrap();
+    std::fs::write(
+        dir.join("script/global/teamhead.lua"),
+        "function GetTeam() return GetTeamSize() > 0 and 1 or 0 end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script/npc_remarry.lua"),
+        "Include(\"\\\\script\\\\global\\\\teamhead.lua\")\n\
+         function main()\n\
+         \tDoMarry(GetTeam())\n\
+         end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script/npc_divorce.lua"),
+        "function main()\n\
+         \tUnMarry()\n\
+         end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let world = World {
+        accounts: Mutex::new(HashMap::new()),
+        admin_card_accounts: HashSet::new(),
+        spawn_world: 53,
+        spawn_x: 1000,
+        spawn_y: 1000,
+        frames: Default::default(),
+        next_session: Default::default(),
+        push_txs: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Default::default(),
+        save_tx: None,
+        tickets: Default::default(),
+        online_count: Default::default(),
+        bishop_tx: None,
+        player_tables: PlayerTables::load(&root),
+        item_catalog: ItemCatalog::load(&root),
+        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        root: Mutex::new(root),
+        loaded_worlds: HashMap::from([(53, (1000, 1000))]),
+        indoor_worlds: Default::default(),
+        revive_positions: Default::default(),
+        npc_script_params: Default::default(),
+        default_revive: Default::default(),
+        npcs: Mutex::new({
+            let mk = |id: u32, name: &str, script: &str| {
+                let mut n = test_npc(53, id, 1000, 1000, name);
+                n.kind = 3;
+                n.script = script.into();
+                n
+            };
+            vec![
+                mk(1, "MarryNpc", r"\script\npc_remarry.lua"),
+                mk(2, "DivorceNpc", r"\script\npc_divorce.lua"),
+            ]
+        }),
+        map_objs: Default::default(),
+        gold_templates: Default::default(),
+        npc_templates: Default::default(),
+        repair_params: Default::default(),
+        ground_items: Default::default(),
+        next_uid: AtomicU32::new(1),
+        obstacles: Default::default(),
+        trades: Default::default(),
+        teams: Default::default(),
+        missions: Default::default(),
+        projectiles: Default::default(),
+        missiles: Default::default(),
+        pending_melee: Default::default(),
+        pending_casts: Default::default(),
+        laid_traps: Default::default(),
+        pending_dismiss_mates: Default::default(),
+        traps: Default::default(),
+        trap_scripts: Default::default(),
+        safe_zones: Default::default(),
+        toggle_gate_tids: Default::default(),
+    };
+    let (tx1, _rx1) = std::sync::mpsc::channel();
+    let (tx2, _rx2) = std::sync::mpsc::channel();
+    {
+        let mut txs = world.push_txs.lock().unwrap();
+        txs.insert(1, tx1);
+        txs.insert(2, tx2);
+    }
+    assert!(enter_role(&world, "male", "NamHiep", 1).starts_with("ok "));
+    assert!(enter_role(&world, "female", "NuHiep", 2).starts_with("ok "));
+    world.teams.lock().unwrap().make_for_test("male", &["female"]);
+
+    // Simulate a stale pending dismissal from an earlier divorce before remarrying.
+    world
+        .pending_dismiss_mates
+        .lock()
+        .unwrap()
+        .insert("NuHiep".into(), "NamHiep".into());
+    let mut a1 = Some("male".to_string());
+    let marry_reply = command("talk 1", &mut a1, 1, &world);
+    assert!(marry_reply.contains("ok talk\n"), "marry_reply={marry_reply}");
+    assert!(
+        world.pending_dismiss_mates.lock().unwrap().is_empty(),
+        "remarrying must clear stale pending_dismiss_mates entry"
+    );
+
+    // Case 2: offline mate still cached in world.accounts (active_session: None, role: Some)
+    // without Goddess -> cleared in memory and NOT inserted into pending_dismiss_mates.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("female").unwrap().active_session = None;
+    }
+    crate::team::leave_party(&world, "female");
+    let div_reply = command("talk 2", &mut a1, 1, &world);
+    assert!(div_reply.contains("ok talk\n"), "div_reply={div_reply}");
+    assert!(
+        world.pending_dismiss_mates.lock().unwrap().is_empty(),
+        "must not insert pending dismissal when offline mate was cleared in memory without Goddess"
+    );
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert_eq!(accounts["male"].role.as_ref().unwrap().stats.mate_name, "");
+        assert_eq!(accounts["female"].role.as_ref().unwrap().stats.mate_name, "");
+    }
+
+    // Case 3: offline mate evicted from world.accounts (disconnect_session takes role)
+    // -> enqueued into pending_dismiss_mates so it clears on next login.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("male").unwrap().role.as_mut().unwrap().stats.set_mate_name("NuHiep");
+        accounts.get_mut("female").unwrap().role = None;
+    }
+    let div_reply2 = command("talk 2", &mut a1, 1, &world);
+    assert!(div_reply2.contains("ok talk\n"), "div_reply2={div_reply2}");
+    assert_eq!(
+        world.pending_dismiss_mates.lock().unwrap().get("NuHiep").map(String::as_str),
+        Some("NamHiep")
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

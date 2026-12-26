@@ -164,7 +164,6 @@ GetNpcId = function() return 0 end
 GetNpcName = function() return "" end
 CheckStoreBoxState = function() return 0 end
 CalcEquiproomItemCount = function() return 0 end
-GetMateName = function() return "" end
 daiyitoushi_main = function()
     Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
 end
@@ -913,6 +912,10 @@ pub struct LuaAddItem {
 pub struct ScriptOutcome {
     /// `LeaveTeam()` was called; the caller removes the player from the party.
     pub leave_team: bool,
+    /// `(divorcer_name, offline_mate_name)` pairs emitted by unilateral `UnMarry()` when the spouse is offline.
+    pub dismissed_offline_mates: Vec<(String, String)>,
+    /// `(captain_name, member_name)` pairs emitted by `DoMarry(team_id)` to clear stale pending dismissals.
+    pub married_pairs: Vec<(String, String)>,
     pub dialog: Option<LuaDialog>,
     pub messages: Vec<String>,
     pub ladder_boards: Vec<usize>,
@@ -1307,6 +1310,11 @@ fn register_jx_api(st: &LuaState) {
         ("SyncTaskValue", cb_noop_zero),
         ("GetTaskTemp", cb_get_task_temp),
         ("SetTaskTemp", cb_set_task_temp),
+        ("GetMateName", cb_get_mate_name),
+        ("SearchPlayer", cb_search_player),
+        ("DoMarry", cb_do_marry),
+        ("UnMarry", cb_un_marry),
+        ("GetCurServerTime", cb_get_cur_server_time),
         ("GetCash", cb_get_cash),
         ("Pay", cb_pay),
         ("Earn", cb_earn),
@@ -1556,7 +1564,11 @@ pub fn script_may_switch_player_index(root: &DataRoot, script_vpath: &str) -> bo
         let Ok(code) = root.read_text(&vpath) else {
             continue;
         };
-        if code.contains("PlayerIndex") {
+        if code.contains("PlayerIndex")
+            || code.contains("SearchPlayer")
+            || code.contains("DoMarry")
+            || code.contains("UnMarry")
+        {
             return true;
         }
         for line in code.lines() {
