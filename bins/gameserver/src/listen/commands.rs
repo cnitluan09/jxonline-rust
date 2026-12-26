@@ -2425,6 +2425,9 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                 role: None,
                 active_session: Some(session_id),
             });
+        if record.active_session.is_some_and(|s| s != session_id) {
+            return "fail account_online\n".to_string();
+        }
         record.active_session = Some(session_id);
         let role_out = loaded_role.name.clone();
         let reply = format!(
@@ -3107,6 +3110,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             role: None,
                             active_session: Some(session_id),
                         });
+                        if entry.active_session.is_some_and(|s| s != session_id) {
+                            return "fail account_online\n".to_string();
+                        }
                         entry.password = password.to_string();
                         entry.active_session = Some(session_id);
                         *account = Some(acct_key);
@@ -3124,6 +3130,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let mut accounts = world.accounts.lock().expect("accounts");
             match accounts.get_mut(&acct_key) {
                 Some(existing) if existing.password != password => "fail password\n".to_string(),
+                Some(existing) if existing.active_session.is_some_and(|s| s != session_id) => {
+                    "fail account_online\n".to_string()
+                }
                 Some(existing) => {
                     existing.active_session = Some(session_id);
                     *account = Some(acct_key);
