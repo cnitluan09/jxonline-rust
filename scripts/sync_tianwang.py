@@ -20,7 +20,18 @@ RECRUITER = "script/global/各派接引弟子/天王接引弟子.lua"
 SKILLS_TABLE = "script/global/skills_table.lua"
 TWENEMY01 = "script/两湖区/天王帮/天王岛山洞/npc/twenemy01/twenemy01.lua"
 TWNPC03 = "script/两湖区/天王帮/天王帮/npc/twnpc03/twnpc03.lua"
+TWNPC06 = "script/两湖区/天王帮/天王帮/npc/twnpc06/twnpc06.lua"
 BOM = b"\xef\xbb\xbf"
+
+ALLBROTHER_INC_RE = re.compile(
+    rb'(?mi)^[ \t]*Include[ \t]*\("\\\\script\\\\event\\\\springfestival08\\\\allbrother\\\\findnpctask\.lua"\)[ \t]*\r?\n'
+)
+ALLBROTHER_BLOCK_RE = re.compile(
+    rb"(?ms)^[ \t]*if[ \t]+allbrother_0801_CheckIsDialog\(205\)[ \t]*==[ \t]*1[ \t]+then[ \t]*\r?\n"
+    rb"[ \t]*allbrother_0801_FindNpcTaskDialog\(205\)[ \t]*\r?\n"
+    rb"[ \t]*return[ \t]+0;?[ \t]*\r?\n"
+    rb"[ \t]*end[ \t]*\r?\n"
+)
 
 EVENTSYS_MAIN_RE = re.compile(
     rb"(?ms)^function main\(\)[ \t]*\r?\n.*?^end[ \t]*(?:\r?\n|$)"
@@ -109,12 +120,24 @@ def patch_twnpc03_bytes(content: bytes) -> bytes:
     return bom + body
 
 
+def patch_twnpc06_bytes(content: bytes) -> bytes:
+    """Gỡ Include và hook sự kiện hậu SHXT allbrother_0801 khỏi twnpc06.lua (Hà Tẩu)."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    body = ALLBROTHER_INC_RE.sub(b"", body)
+    body = ALLBROTHER_BLOCK_RE.sub(b"", body)
+    if b"allbrother_0801" in body:
+        raise SyncError(f"{TWNPC06}: còn tham chiếu allbrother_0801 chưa xử lý; không ghi")
+    return bom + body
+
+
 def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
     targets = [
         (RECRUITER, patch_recruiter_bytes),
         (SKILLS_TABLE, patch_skills_table_tw),
         (TWENEMY01, patch_twenemy01_bytes),
         (TWNPC03, patch_twnpc03_bytes),
+        (TWNPC06, patch_twnpc06_bytes),
     ]
     writes: dict[Path, bytes] = {}
     expected: dict[Path, bytes] = {}
@@ -167,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         return rc
 
     server_root = known.output / "server"
-    if all((server_root / rel).is_file() for rel in (RECRUITER, SKILLS_TABLE, TWENEMY01, TWNPC03)):
+    if all((server_root / rel).is_file() for rel in (RECRUITER, SKILLS_TABLE, TWENEMY01, TWNPC03, TWNPC06)):
         try:
             changed = apply_local_patches(server_root, check=known.check)
         except (OSError, ValueError, SyncError) as err:
