@@ -164,7 +164,6 @@ GetNpcId = function() return 0 end
 GetNpcName = function() return "" end
 CheckStoreBoxState = function() return 0 end
 CalcEquiproomItemCount = function() return 0 end
-GetMateName = function() return "" end
 daiyitoushi_main = function()
     Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
 end
@@ -913,6 +912,10 @@ pub struct LuaAddItem {
 pub struct ScriptOutcome {
     /// `LeaveTeam()` was called; the caller removes the player from the party.
     pub leave_team: bool,
+    /// `(divorcer_name, offline_mate_name)` pairs emitted by unilateral `UnMarry()` when the spouse is offline.
+    pub dismissed_offline_mates: Vec<(String, String)>,
+    /// `(captain_name, member_name)` pairs emitted by `DoMarry(team_id)` to clear stale pending dismissals.
+    pub married_pairs: Vec<(String, String)>,
     pub dialog: Option<LuaDialog>,
     pub messages: Vec<String>,
     pub ladder_boards: Vec<usize>,
@@ -999,11 +1002,12 @@ pub enum MissionOp {
     StopTimer { world_id: i32, mission_id: u32, timer_id: u32 },
     SetV { world_id: i32, mission_id: u32, idx: usize, val: i32 },
     SetS { world_id: i32, mission_id: u32, idx: i32, val: String },
-    AddPlayer { world_id: i32, mission_id: u32, group: u8 },
-    DelPlayer { world_id: i32, mission_id: u32, group: u8 },
+    AddPlayer { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
+    DelPlayer { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
+    Join { world_id: i32, mission_id: u32, player_id: u32, group: u8 },
     MsgAll { world_id: i32, mission_id: u32, msg: String },
     MsgGroup { world_id: i32, mission_id: u32, group: u8, msg: String },
-    MsgPlayer { world_id: i32, mission_id: u32, msg: String },
+    MsgPlayer { world_id: i32, mission_id: u32, player_id: u32, msg: String },
     SetParam { world_id: i32, mission_id: u32, msd_idx: usize, param_idx: i32, val: i32 },
 }
 
@@ -1023,6 +1027,23 @@ pub enum NpcOp {
     SetCurCamp { npc_id: u32, camp: i32 },
     SetScript { npc_id: u32, script: String },
     Hide { world_id: i32, name: String, frames: u64 },
+    SetParam { npc_id: i32, idx: i32, val: i32 },
+    DropRateItem {
+        npc_index: i32,
+        count: i32,
+        file: String,
+        ignore_lucky: bool,
+        level: i32,
+        series: i32,
+    },
+}
+
+/// Per-NPC metadata exposed to Lua callbacks (`GetNpcParam`, `SetNpcParam`, `NPCINFO_GetSeries`).
+/// Valid `params` indices are `1..=10` (matching `0 < param && param < 0xb` in `Lua_GetNpcScriptParam` `0x081d5890`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LuaNpcInfo {
+    pub series: i32,
+    pub params: [i32; 11],
 }
 
 /// Read-only mission snapshot supplied to Lua callbacks during script execution.
@@ -1073,6 +1094,22 @@ impl Default for LuaWorldSnapshot {
 thread_local! {
     static LUA_WORLD_SNAPSHOT: RefCell<LuaWorldSnapshot> = RefCell::new(LuaWorldSnapshot::default());
     static GIVE_ITEMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    static NPC_INFO: RefCell<HashMap<i32, LuaNpcInfo>> = RefCell::new(HashMap::new());
+}
+
+pub struct NpcInfoGuard(HashMap<i32, LuaNpcInfo>);
+
+impl Drop for NpcInfoGuard {
+    fn drop(&mut self) {
+        NPC_INFO.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
+
+pub fn push_npc_info(info: HashMap<i32, LuaNpcInfo>) -> NpcInfoGuard {
+    let prev = NPC_INFO.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), info));
+    NpcInfoGuard(prev)
 }
 
 pub struct GiveItemsGuard(Vec<u32>);
@@ -1209,6 +1246,21 @@ impl<'a> ScriptCtx<'a> {
     pub(super) unsafe fn cur_world(&self, l: *mut c_void) -> i32 {
         self.cur_player(l).unwrap_or_else(|| self.caller_view()).world
     }
+
+    /// `GetSubWorldIndex` (`0x0811d050`): reads Lua global `SubWorld` if set to a
+    /// positive integer; otherwise falls back to the active player's world.
+    pub(super) unsafe fn cur_mission_world(&self, l: *mut c_void) -> i32 {
+        let lib = self.lib;
+        let ty = (lib.getglobal)(l, c"SubWorld".as_ptr());
+        let mut isnum = 0;
+        let val = (lib.tointegerx)(l, -1, &mut isnum) as i32;
+        (lib.settop)(l, -2);
+        if ty != 0 && isnum != 0 && val > 0 {
+            val
+        } else {
+            self.cur_world(l)
+        }
+    }
 }
 
 unsafe fn get_ctx<'a>(l: *mut c_void) -> Option<&'a mut ScriptCtx<'a>> {
@@ -1274,6 +1326,11 @@ fn register_jx_api(st: &LuaState) {
         ("SyncTaskValue", cb_noop_zero),
         ("GetTaskTemp", cb_get_task_temp),
         ("SetTaskTemp", cb_set_task_temp),
+        ("GetMateName", cb_get_mate_name),
+        ("SearchPlayer", cb_search_player),
+        ("DoMarry", cb_do_marry),
+        ("UnMarry", cb_un_marry),
+        ("GetCurServerTime", cb_get_cur_server_time),
         ("GetCash", cb_get_cash),
         ("Pay", cb_pay),
         ("Earn", cb_earn),
@@ -1394,6 +1451,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetPMParam", cb_get_pm_param),
         ("SetPMParam", cb_set_pm_param),
         ("GetNextPlayer", cb_get_next_player),
+        ("JoinMission", cb_join_mission),
         ("PIdx2MSDIdx", cb_pidx2msdidx),
         ("MSDIdx2PIdx", cb_msdidx2pidx),
         ("Msg2MSAll", cb_msg2ms_all),
@@ -1469,6 +1527,10 @@ fn register_jx_api(st: &LuaState) {
         ("GetLastDlgNpc", cb_get_last_diag_npc),
         ("GetNpcSettingIdx", cb_get_npc_setting_idx),
         ("GetNpcName", cb_get_npc_name),
+        ("GetNpcParam", cb_get_npc_param),
+        ("SetNpcParam", cb_set_npc_param),
+        ("NPCINFO_GetSeries", cb_npcinfo_get_series),
+        ("ITEM_DropRateItem", cb_item_drop_rate_item),
         ("PushString", cb_push_string),
         ("AppendString", cb_append_string),
         ("ReplaceString", cb_replace_string),
@@ -1519,7 +1581,11 @@ pub fn script_may_switch_player_index(root: &DataRoot, script_vpath: &str) -> bo
         let Ok(code) = root.read_text(&vpath) else {
             continue;
         };
-        if code.contains("PlayerIndex") {
+        if code.contains("PlayerIndex")
+            || code.contains("SearchPlayer")
+            || code.contains("DoMarry")
+            || code.contains("UnMarry")
+        {
             return true;
         }
         for line in code.lines() {
@@ -1626,6 +1692,7 @@ pub fn run_script_multi(
             caller,
             other_players,
             reload_script,
+            None,
         )
     })
 }
@@ -1659,8 +1726,69 @@ fn run_loaded_script(
         player,
         HashMap::new(),
         reload_script,
+        None,
     )
     .map(|m| m.caller)
+}
+
+/// Runs a mission callback (`OnLeave`, `JoinMission`, etc.) with Lua global
+/// `SubWorld = mission_world` (matching `KMission::ExecuteScript` at `0x08204240`
+/// / `0x082042f0`), without overwriting `player.world`.
+/// Passing `args` invokes `func_name(args[0], args[1], ...)` so `JoinMission`
+/// receives both `(RoleIndex, camp)` (`0x08146190`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_script_in_subworld(
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    func_name: &str,
+    mission_world: i32,
+    args: &[i64],
+    player_id: u32,
+    player: &mut ScriptPlayerView,
+) -> Result<ScriptOutcome, String> {
+    let call_expr = if args.is_empty() {
+        func_name.to_string()
+    } else {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{func_name}({joined})")
+    };
+    let code = root
+        .read_text(script_vpath)
+        .map_err(|e| format!("read {script_vpath}: {e}"))?;
+    let key = script_cache_key(script_vpath);
+    SCRIPT_VMS.with(|vms| {
+        let mut map = vms.borrow_mut();
+        let existed = map.contains_key(&key);
+        if !existed {
+            let st = LuaState::new()?;
+            register_jx_api(&st);
+            map.insert(key.clone(), st);
+        }
+        let st = map.get(&key).expect("script vm");
+        let reload_script = !existed;
+        run_loaded_script_multi(
+            st,
+            root,
+            tables,
+            loaded_worlds,
+            script_vpath,
+            &code,
+            &call_expr,
+            0,
+            player_id,
+            player,
+            HashMap::new(),
+            reload_script,
+            Some(mission_world),
+        )
+        .map(|m| m.caller)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1677,10 +1805,13 @@ fn run_loaded_script_multi(
     caller: &mut ScriptPlayerView,
     other_players: HashMap<u32, ScriptPlayerView>,
     reload_script: bool,
+    subworld_override: Option<i32>,
 ) -> Result<MultiScriptOutcome, String> {
     let caller_pid = if caller_pid > 0 { caller_pid } else { 1 };
     let player_world = caller.world;
-    let subworld_id = if loaded_worlds.contains_key(&player_world) {
+    let subworld_id = if let Some(sw) = subworld_override {
+        sw
+    } else if loaded_worlds.contains_key(&player_world) {
         player_world
     } else {
         0
@@ -1801,6 +1932,28 @@ fn run_loaded_script_multi(
 }
 
 
+
+#[cfg(test)]
+pub(crate) fn cached_global_number(script_vpath: &str, name: &str) -> Option<f64> {
+    let key = script_cache_key(script_vpath);
+    let cname = CString::new(name).ok()?;
+    SCRIPT_VMS.with(|vms| {
+        let vms = vms.borrow();
+        let st = vms.get(&key)?;
+        unsafe {
+            let ty = (st.lib.getglobal)(st.ptr, cname.as_ptr());
+            let val = if ty == LUA_TNUMBER {
+                let mut ok = 0;
+                let n = (st.lib.tonumberx)(st.ptr, -1, &mut ok);
+                if ok != 0 { Some(n) } else { None }
+            } else {
+                None
+            };
+            (st.lib.settop)(st.ptr, -2);
+            val
+        }
+    })
+}
 
 #[cfg(test)]
 mod tests;
