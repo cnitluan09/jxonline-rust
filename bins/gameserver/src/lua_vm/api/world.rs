@@ -423,6 +423,74 @@ lua_cb!(cb_set_npc_script, |ctx, lib, l| {
     0
 });
 
+// `GetNpcParam(nNpcIndex, nParamIndex)` (`0x81d5890`, `Lua_GetNpcScriptParam`).
+// Valid indices are `1..=10` (`0 < param && param < 0xb`).
+lua_cb!(cb_get_npc_param, |_ctx, lib, l| {
+    let npc_index = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let param_idx = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let val = if (1..=10).contains(&param_idx) {
+        NPC_INFO.with(|cell| {
+            cell.borrow()
+                .get(&npc_index)
+                .map(|n| n.params[param_idx as usize])
+                .unwrap_or(0)
+        })
+    } else {
+        0
+    };
+    (lib.pushinteger)(l, val as i64);
+    1
+});
+
+// `SetNpcParam(nNpcIndex, nParamIndex, nValue)` (`0x81d5350`, `Lua_SetNpcScriptParam`).
+// Valid indices are `1..=10` (`0 < param && param < 0xb`).
+lua_cb!(cb_set_npc_param, |ctx, lib, l| {
+    let npc_index = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let param_idx = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let val = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
+    if npc_index > 0 && (1..=10).contains(&param_idx) {
+        NPC_INFO.with(|cell| {
+            cell.borrow_mut()
+                .entry(npc_index)
+                .or_default()
+                .params[param_idx as usize] = val;
+        });
+        ctx.world_npc_ops.push(NpcOp::SetParam {
+            npc_id: npc_index,
+            idx: param_idx,
+            val,
+        });
+    }
+    0
+});
+
+// `NPCINFO_GetSeries(nNpcIndex)` (`0x81d5750`, `Lua_NPCINFO_GetNpcSeries`).
+lua_cb!(cb_npcinfo_get_series, |_ctx, lib, l| {
+    let npc_index = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let series = NPC_INFO.with(|cell| cell.borrow().get(&npc_index).map(|n| n.series).unwrap_or(0));
+    (lib.pushinteger)(l, series as i64);
+    1
+});
+
+// `ITEM_DropRateItem(nNpcIndex, nCount, szDropFile, bIgnoreLucky, nLevel, nSeries)` (`0x816aaa0`).
+lua_cb!(cb_item_drop_rate_item, |ctx, lib, l| {
+    let npc_index = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let count = (lib.tointegerx)(l, 2, ptr::null_mut()) as i32;
+    let file = arg_string(lib, l, 3);
+    let ignore_lucky = (lib.tointegerx)(l, 4, ptr::null_mut()) != 0;
+    let level = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
+    let series = (lib.tointegerx)(l, 6, ptr::null_mut()) as i32;
+    ctx.world_npc_ops.push(NpcOp::DropRateItem {
+        npc_index,
+        count,
+        file,
+        ignore_lucky,
+        level,
+        series,
+    });
+    0
+});
+
 // --- Mission (`KMission` / `KMissionArray`) Lua APIs ---
 
 fn travel_table(root: &DataRoot, name: &str) -> Vec<Vec<String>> {
@@ -592,6 +660,29 @@ lua_cb!(cb_st_sync_minimap_obj, |ctx, lib, l| {
     let w = if world == 0 { slot.view.world } else { world };
     slot.outcome.minimap_objs.push((obj_id, w, x, y, label));
     (lib.pushnumber)(l, 1.0);
+    1
+});
+
+// `HideNpc(name, frames)` (`0x0811d400`): hides matching NPCs in current subworld.
+lua_cb!(cb_hide_npc, |ctx, lib, l| {
+    let name = arg_string(lib, l, 1);
+    let frames = (lib.tointegerx)(l, 2, ptr::null_mut()).max(0) as u64;
+    if !name.is_empty() {
+        if let Some(world_id) = ctx.cur_player(l).map(|p| p.world) {
+            ctx.world_npc_ops.push(NpcOp::Hide {
+                world_id,
+                name,
+                frames,
+            });
+        }
+    }
+    0
+});
+
+// `NpcIdx2PIdx(npc_idx)` (`0x08138fb0`): maps player NPC index/id to player index.
+lua_cb!(cb_npc_idx2pidx, |_ctx, lib, l| {
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut()) as i64;
+    (lib.pushinteger)(l, if idx > 0 { idx } else { 0 });
     1
 });
 

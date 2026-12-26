@@ -477,11 +477,15 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `GetItemCount` | `LuaGetTaskItemCount` | `0x812cc30` | ✅ Có | `cb_get_item_count` |
 | `Sale` | `LuaSale` | `0x812f920` | ✅ Có | `cb_sale` |
 | `OpenBox` | `LuaOpenBox` | `0x813ee70` | ✅ Có | `cb_open_box` |
-| `SetTimer` | `LuaSetTimer` | `0x812f670` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `StopTimer` | `LuaStopTimer` | `0x812f640` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `GetRestTime` | `LuaGetRestTime` | `0x8127ba0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `SetTimer` | `LuaSetTimer` | `0x812f670` | ✅ Có | `cb_set_timer` (`api/misc.rs`, tick trong `listen/commands.rs`) |
+| `StopTimer` | `LuaStopTimer` | `0x812f640` | ✅ Có | `cb_stop_timer` (`api/misc.rs`) |
+| `GetRestTime` | `LuaGetRestTime` | `0x8127ba0` | ✅ Có | `cb_get_rest_time` (`api/misc.rs`, trả frame còn lại khi `arg == 0` hoặc khớp `timer_task_id`) |
+| `GetTimerId` | `LuaGetCurTimerId` | `0x8127c30` | ✅ Có | `cb_get_timer_id` (`api/misc.rs`) |
 | `SetPropState` | `LuaSetObjPropState` | `0x811cfc0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
 | `IncludeLib` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `IL` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Alias của `IncludeLib` (`cb_noop_zero`) |
+| `ST_GetTransLifeCount` | `LuaGetRenascenceCount` | `0x81d5b10` | 🟡 Một phần | Stub trả `0` (`cb_noop_zero`, SHXT không có chuyển sinh) |
+| `Ladder_NewLadder` | `Lua_SDBLadder_NewLadderData` | `0x81704f0` | 🟡 Một phần | Stub (`cb_noop_zero`, chưa có relay ladder) |
 | `AddNote` | `LuaAddNote` | `0x8131850` | ✅ Có | `cb_add_note` |
 | `GetLastFactionNumber` | `LuaGetLastAddFactionNumber` | `0x8121ff0` | ✅ Có | `cb_get_last_faction_number` |
 | `SetLastFactionNumber` | `LuaSetLastAddFactionNumber` | `0x8121f70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
@@ -1001,7 +1005,7 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 |---|---|---|---|
 | `KSkill::CanCastSkill(nLauncher, &nParam1, &nParam2)` | `0x08101010` | **Tọa độ (`nParam1 != -1`):** `TargetSelf` ghi đè mục tiêu về chính mình; ngược lại `TargetOnly` từ chối (`0`). **Thực thể (`nParam1 == -1`):** `TargetSelf` + `relation_self` cho qua; ngược lại `TargetNoNpc` chặn `m_Kind != 1`; `TargetEnemy` + `relation_enemy` cho qua; `TargetAlly` chặn dialoger (`m_Kind == 2`), nhận `relation_ally` / `relation_self` (khi có `TargetSelf`) / `relation_none` (khi có `TargetOther`). **Vũ khí (`m_nEquiptLimited`):** `-2` bất kỳ; `detail == 0 && particular == 6` hoặc `detail == -1` → `-1` (tay không); `detail == 1` → `particular + 100`. **Ngựa (`m_nHorseLimited`):** `0` bất kỳ, `1` cấm cưỡi ngựa, `2` bắt buộc cưỡi ngựa, giá trị khác từ chối. **Tầm đánh:** `SkillStyle == 0` với `MisslesForm` trong `{0, 5, 6}` (bitmask `0x61`), hoặc `{1, 2}` (`0x06`) khi `TargetOnly && target_is_entity`, hoặc `{3}` (`0x08`) khi `Param1 == 1`; `SkillStyle` `2`/`4` luôn kiểm tra tầm. | `player.rs` (`check_target`, `check_weapon`, `check_horse`, `checks_cast_range`), `listen/commands.rs` (`attack`, `attack_player_target`, `aura`) |
 | `KNpc::DoSkill(nX, nY)` | `0x0809c320` | Chặn `m_FightMode == 0` nếu skill không cho dùng trong vùng an toàn; gọi `CanCastSkill` trước khi trừ chi phí (`Cost`); chỉ dispatch `SkillStyle < 5` hoặc `0x0e` qua `DoOrdinSkill` (và `0x0d` qua vtable riêng). | `listen/commands.rs` |
-| `KNpc::DoOrdinSkill(pSkill, nX, nY)` | `0x0809c160` | `SkillStyle == 1` gọi `CastMeleeSkill`; ngược lại chọn `do_attack` (`IsPhysical != 0`) hoặc `do_magic` (`IsPhysical == 0`). | `listen/commands.rs` |
+| `KNpc::DoOrdinSkill(pSkill, nX, nY)` | `0x0809c160` | `SkillStyle == 1` gọi `CastMeleeSkill`; ngược lại chọn `do_attack` (`IsPhysical != 0`) hoặc `do_magic` (`IsPhysical == 0`). Khi vào `do_magic` (nếu `CharAnimId != cdo_none`), tính `m_Frames.nTotalFrame = (m_CastFrame * 100) / (max(m_CurrentCastSpeed_Yin, m_CurrentCastSpeed_Yan) + 100)` **trước** khi hiệu ứng buff được thi triển ở `KNpc::OnSkill`. | `listen/commands.rs` |
 
 - **`TargetObj`:** Không được kiểm tra trong `CanCastSkill` (`0x08101010`), `DoSkill` (`0x0809c320`) hay `DoOrdinSkill` (`0x0809c160`), và `data/client/settings/skills.txt` có **0** dòng `TargetObj=1` → không thêm chốt giả cho đồ vật.
 - **Lệnh `aura`:** Tắt (`aura 0`) luôn được phép dù sai vũ khí/ngựa; bật phải qua `check_horse` và `check_weapon`.
@@ -1520,6 +1524,31 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Lua API Mission và NPC cho Tống Kim cổ điển (`#526`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaGetPlayerMissionGroup` (`GetMSIdxGroup`) | `0x08145f10` | Trả về `group` của thành viên tại vị trí 1-based `msd_idx` trong mission (hoặc `0` nếu không có). | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_get_ms_idx_group`) |
+| `LuaGetMissionPlayerParam` (`GetPMParam`) | `0x08148380` | Đọc `param1` / `param2` của thành viên tại `msd_idx` trong mission. | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_get_pm_param`), `MissionSnapshot::member_params` |
+| `LuaSetMissionPlayerParam` (`SetPMParam`) | `0x081486b0` | Ghi `param1` / `param2` của thành viên tại `msd_idx` trong mission. | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_set_pm_param`), `MissionOp::SetParam`, `Mission::set_param` |
+| `LuaHideNpc` (`HideNpc`) | `0x0811d400` | Ẩn NPC trùng tên trong subworld hiện tại trong `frames` khung (hoặc hiện lại nếu `0`). | `bins/gameserver/src/lua_vm/api/world.rs` (`cb_hide_npc`), `NpcOp::Hide` |
+| `LuaNpcIndexToPlayerIndex` (`NpcIdx2PIdx`) | `0x08138fb0` | Chuyển chỉ số NPC của người chơi sang player index/ID (`> 0`). | `bins/gameserver/src/lua_vm/api/world.rs` (`cb_npc_idx2pidx`) |
+| `LuaAddLeadExp` (`AddLeadExp`) | `0x08123270` | Cộng kinh nghiệm thống lĩnh cho người chơi hiện tại. | `bins/gameserver/src/lua_vm/api/player.rs` (`cb_add_lead_exp`) |
+
+---
+
+## Cờ phạt chết và khóa đổi PK trong chiến trường (`#525`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaSetDeathPunish` (`SetPunish`) | `0x081228f0` | Bật/tắt cờ phạt khi chết của người chơi (`m_bDeathPunish`); khi bằng `0`, chết trong chiến trường không mất EXP, tiền hoặc rơi đồ. | `PlayerStats::death_punish`, `cb_set_punish`, `bins/gameserver/src/pk.rs` (`settle`), `bins/gameserver/src/combat.rs` |
+| `LuaForbidChangePKFlag` (`ForbidChangePK`) | `0x08122a20` | Đặt `m_bForbidClientChangePKFlag`; chặn người chơi tự đổi chế độ PK phía client. | `PlayerStats::forbid_change_pk`, `cb_forbid_change_pk`, `bins/gameserver/src/listen/commands.rs` (`"pk"`) |
+| `KPlayerPK::SetNormalPKState` | `0x080dad60` | Chỉ cho phép đổi chế độ PK khi `bForce != 0` hoặc `m_bForbidClientChangePKFlag == 0`. | `bins/gameserver/src/listen/commands.rs` (`"pk"`) |
+| `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Bật/tắt quyền tạo/mời tổ đội của người chơi trong chiến trường. | `PlayerStats::allow_create_team`, `cb_set_create_team`, `bins/gameserver/src/team/glue.rs` (`"team_invite"`) |
+| `KNpc::DeathPunish` | `0x08098140` | Bỏ qua phạt EXP, tiền và rơi đồ khi người chơi có cờ `death_punish == false`. | `bins/gameserver/src/pk.rs`, `bins/gameserver/src/combat.rs` |
+
+---
+
 ## Phần 23 - Đọc/ghi người chơi theo biến toàn cục `PlayerIndex` (`#361`)
 
 Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim):
@@ -1530,3 +1559,148 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global `"PlayerIndex"`: nếu `nil`, không phải số, hoặc ngoài `1..=1199` trả `-1`. Kiểm tra `Player[idx].m_nIndex` (offset `+0x20404`): phải thỏa `0 <= m_nIndex < MAX_NPC` (`[0x82bb4a8]`), ngược lại trả `-1` (người đã thoát có `m_nIndex` không hợp lệ). | `lua_vm/mod.rs` (`ScriptCtx::current_player_id`) |
 | `LuaGetTeamMemberId` (`GetTeamMember`) | `0x08127510` | Gọi `GetPlayerIndex(L)` để lấy đội của người chơi hiện tại, trả `nCaptain` (slot `1`) hoặc thành viên thứ `n` (`2..=8`), nếu không hợp lệ đẩy `-1.0`. | `lua_vm/api/player.rs` (`cb_get_team_member` trả `fnv1a(acct)` khớp `PlayerIndex`) |
 | Callback khi `GetPlayerIndex(L) <= 0` | `0x0813aaf0`, `0x08127fb0`, `0x081246c0`, `0x08129140`, `0x081290d0`, `0x08128780`, `0x08124d50`, `0x08124430`, `0x08127460` | Không báo lỗi Lua và không tác động lên người chơi khác: `GetTask`/`GetName` đẩy `nil`; `GetLevel` trả `0` giá trị (`nil`); `GetCash`/`Pay`/`GetTeamSize` đẩy `0`; `SetTask`/`Earn`/`Msg2Player`/`Say`/`Talk` bỏ qua (no-op, trả `0`). | `lua_vm/api/*.rs` (`cur_player` / `cur_slot_mut`), `listen/commands.rs` (`run_role_script_arg`, `apply_other_script_players_locked`, `deliver_other_script_players`) |
+
+---
+
+## Phần 24 - Dọn sạch phạm vi SHXT 2006 cho Phong Lăng Độ (`#551`)
+
+Đối chiếu 10 file `script/missions/fengling_ferry/*.lua`, `south_boatman_head.lua`, `north_boatman_head.lua`, `MapList.ini`, và `systemtimetask.txt`:
+
+| Thành phần | Bản 6.0 / PGaming / sửa đổi 2011 | Quyết định SHXT 2006 |
+|---|---|---|
+| `pgaming/configserver/*` (`configall.lua`, `phanthuonghoatdong.lua`, `PhongLangDo`, `TAB_LBTT`, `TAB_LBPLD`, `PhanThuong_BossThuyTacPhongLangDo`) | Hook server riêng | Loại bỏ |
+| `jiefang_jieri/200904/*` (`jf0904_act_dateS/E`, `jf0904_shuizei_IsActtime`, vật phẩm `6,1,2015`, thoại `join_shuizei_act` / `fullfill_shuizei_act`) | Sự kiện 2009 | Loại bỏ |
+| `activitysys/*`, `change_destiny/mission.lua`, `fld_addhuoyuedu` / `HUOYUEDU_TIME`, `AddStatData`, `tbLog:PlayerActionLog` | Hệ thống điểm hoạt động / thống kê / sự kiện đời sau | Loại bỏ |
+| `signet_head.lua`, drop `6,1,1094` (Thí Giả Chi ấn), `use_suizeilingpai` (`6,1,2745`), boss `1692` (Thủy Tặc Đại Đầu Lĩnh), kiểm tra `GetLastFactionNumber() == -1` (2011) | Ấn / vật phẩm / boss / ràng buộc sau SHXT | Loại bỏ |
+| `337/338/339_NewWorldParam=PARTNER_OFF` trong `MapList.ini` | Bạn đồng hành đời sau | Loại bỏ |
+| `fld_death.lua` dòng 5 | `Msg2MSAll(GetName()...)` thiếu `MISSIONID` | Sửa thành `Msg2MSAll(MISSIONID, ...)` |
+| `fld_head.lua` `fld_landingpos` & `fld_wanttakeboat` | `posation <= 0 and posation > 3` và khai báo lại `local str` | Sửa thành `or`; bỏ nhánh thừa `check_new_shuizeitask()` |
+| `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
+| Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
+
+---
+
+## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)
+
+Đối chiếu `re/dump/src/KNpcAI.c`:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpcAI::ProcessAIType01` → `CommonAction` | `0x080a8e70` | Khi `ProcessAIType01` gọi `CommonAction`, bản gốc gửi một lệnh `do_walk` trọn đoạn tới điểm đích thay vì roll hướng ngẫu nhiên mới mỗi tick (18 lần/giây). Trước đây `tick_npcs_with_skills` xóa `patrol_target` mỗi tick khi có `aggro` và không lưu điểm đích của `CommonAction`, khiến Boss Hoàng Kim (`AIMode = 1`, `AIParam1 = 50/80`, `AIParam2 = 25`) giật liên tục quanh 1 ô. | `bins/gameserver/src/combat.rs` (`tick_npcs_with_skills`: giữ `patrol_target` với timeout 54 tick cho cả `CommonAction` lẫn `FollowAttack::WalkTo`) |
+| `KNpcAI::FollowAttack` / `KeepAttackRange` | `0x080a72c0` / `0x080a7020` | Khi `dist <= 32px` (`dist_sq <= 0x400`) lùi ra theo `KeepAttackRange(walk_speed + 0x20)`; khi xa hơn tầm đánh đi tới điểm cách mục tiêu `min(atk_r, vis_r) / 2`. | `bins/gameserver/src/combat.rs` (`tick_npcs_with_skills`: dùng `(wx, wy)` từ `FollowAttackAction::WalkTo` thay vì luôn `step_toward(role.x, role.y)`) |
+| `KNpcAI::Activate` / `CheckAttackTarget` (`m_NextAITime`) | `0x080a92d0` / `0x080a3640` | NPC chỉ chạy `ProcessAIType*` khi `dwCurrentTime >= m_NextAITime`, và `CheckAttackTarget` đặt `m_NextAITime = dwCurrentTime + m_AIMAXTime` (`npcs.txt` cột `AIMaxTime`: vd `562=3`, `739=3`, `563/740/741=3`). | `NpcInstance::next_ai_tick` trong `bins/gameserver/src/combat.rs` |
+| `KNpc::LoadDataFromTemplate` (`m_AiParam[10]`) | `0x0809ffe0` | Tính `m_AiParam[10] = max(attack_radius)^2` trên **cả 4 slot** `m_Skills[1..=4]` (dùng `skill_attackradius` động từ Lua theo cấp kỹ năng). Trước đây Rust chỉ lấy `skills[0]` tĩnh trong `skills.txt`, khiến 17/19 Boss Hoàng Kim ở tầm Thiên Ngoại Lưu Tinh (`450–480px`) bị rơi vào nhánh ngoài tầm (30% Idle, 50% CommonAction, 20% FollowAttack). | `PlayerTables::skill_range_at_level` (có `skill_range_cache`) và `tick_npcs_with_skills` |
+| `KNpc::Activate` (`ProcCommand` → `OnWalk`) | `0x080a3120` | Mỗi frame chạy `KNpcAI::Activate` (nếu `now >= m_NextAITime`) → `ProcCommand`, sau đó mới chạy `ProcStatus`/`OnWalk` đúng **1 bước/tick**. `Idle` (return sớm) giữ nguyên lệnh `do_walk` đang chạy cho cả `CommonAction` lẫn `FollowAttack`. | `tick_npcs_with_skills` (tách Phase 1 AI và Phase 2 bước đi 1 lần/tick) |
+
+---
+
+## Tính thời lượng xuất chiêu buff trước khi áp dụng trạng thái (`#591`)
+
+Decompile trực tiếp từ `re/dump/jx_linux_y` bằng Ghidra 12.2:
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DoOrdinSkill(pSkill, nX, nY)` | `0x0809c160` | Khi `SkillStyle != 1`, `IsPhysical == 0` và `CharAnimId != cdo_none`, tính `m_Frames.nTotalFrame = (m_CastFrame * 100) / (max(m_CurrentCastSpeed_Yin, m_CurrentCastSpeed_Yan) + 100)`, đặt `m_eDoing = do_magic`, `ClearProcessAI(this)` và `nCurrentFrame = 0` **trước** khi hiệu ứng buff được kích hoạt. | `bins/gameserver/src/listen/commands.rs` (`cast`: snapshot `cdur` trước `apply_skill_state` / `set_aura_bonus` / `recalc_equip_bonuses`) |
+| `KNpc::DoMagic()` | `0x08096e80` | Dùng cùng công thức `(m_CastFrame * 100) / (max(m_CurrentCastSpeed_Yin, m_CurrentCastSpeed_Yan) + 100)` (kẹp tối thiểu `1` khung) rồi đặt `m_eDoing = do_magic` và `ClearProcessAI(this)`. | `action_total_frames`, `attack_interval_ms` |
+| `KNpc::OnSkill()` | `0x0809bdb0` | Chờ hết `nTotalFrame` (`WaitForFrame`) mới gọi `DoStand` + `SetProcessAI`; chỉ khi đạt mốc `IsReachFrame(this, 0x3c)` (60%) mới gọi `KSkill::Cast(...)` để áp dụng buff. Vì vậy buff tăng `castspeed_v` (như Thiên Ma Giải Thể `150`, Tuyết Ảnh `109`) chỉ làm nhanh hoạt ảnh từ lần thi triển thứ 2 trở đi. | `bins/client/src/main.rs` (`is_self_cast()`), `bins/client/src/p0_ui.rs` (`tick_auto_play`) |
+
+---
+
+## Đạn server thật (`mnew`/`mend`/`mhit`) và `MOVE_FOLLOW` cho NPC/Boss (`#594`)
+
+Đối chiếu `re/dump/src/KSkill.c` và `re/dump/src/KMissle.c` cùng `data/client/script/skill/gaibang.lua` (SHXT 2006):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KSkill::Cast` / `KSkill::CastMissles` | `0x08105b70` / `0x081039e0` | NPC/Boss đi cùng đường phóng đạn với `eLauncherType = SKILL_SLT_Npc`, sinh đủ số đạn theo cấp kỹ năng và gọi sự kiện con (`Start`/`Fly`/`Collide`/`Vanish`). | `bins/gameserver/src/combat.rs` (`PendingNpcSkillCast`, `tick_npcs_with_skill_casts`), `bins/gameserver/src/listen/combat_tick.rs` (`spawn_npc_skill_missiles`) |
+| `KSkill::CastWall` / `CastSpread` / `CastCircle` / `CastZone` | `0x08106850` / `0x08105f00` / `0x08106490` / `0x08107340` | Dựng layout đạn theo `m_nChildSkillNum` đã giải từ Lua (Hà Nhân Ngã template `745` Lv.20: `357` Phi Long Tại Thiên = `4` rồng + `389` Long Chiến Vu Dã; `359` Thiên Hạ Vô Cẩu = `3` bổng; `128` Kháng Long Hữu Hối = `15` rồng) và gán `m_nFollowNpcIdx` tới thực thể đích (kể cả người chơi). | `spawn_skill_missiles_inner` (`arg = -(fnv1a(target_acct) as i64)` cho `MOVE_FOLLOW` bám người chơi; `arg > 0` cho NPC) |
+| `KMissle::DoCollision` / `ProcessDamage` / `ProcessCollision` / `CheckCollision` | `0x0808c670` / `0x0808c720` / `0x0808c950` / `0x0808ca60` | Xử lý va chạm, nổ phạm vi `DmgRange`, kích hoạt `CollideEvent` (`357 -> 389`) trên từng đạn thật. | `tick_missiles` (`NpcMissileOwner`, `NpcMissileStrike`, giữ thứ tự khóa `accounts` → `npcs` → `ground_items`), `bins/client/src/server_missile.rs` |
+
+---
+
+## Phần 25 - Rà soát script Sát thủ và Thách thức thời gian theo phạm vi SHXT (`#539`)
+
+Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `data/server/script/missions/challengeoftime/` (15 file), vì client SHXT 2006 (`data/client/`) không chứa các script này. Script làm sạch lặp lại được: `scripts/strip_post_shxt_killer_cot.py`.
+
+| Hằng số / Luật | Bản 6.0 / PGaming | Quyết định SHXT 2006 | Lý do |
+|---|---|---|---|
+| `KILLER_MAXCOUNT` | `SoLuongBossSatThuTrongNgay = 10` (`pgaming`) | Giữ `8` | Theo comment gốc trong `nieshichen.lua`: `KILLER_MAXCOUNT = 8` |
+| Số thành viên tối thiểu TTT | `SoNguoiThapNhatThamGiaVuotAi = 1` (`pgaming`) | Giữ `4` (`COT_MIN_TEAM_SIZE`) | Luật tổ đội chuẩn SHXT |
+| Số lượt TTT/ngày | `SoLanVuotAiTrongNgay = 1` (`pgaming`) | Giữ `2` (`COT_DAILY_LIMIT`) | Theo thoại gốc trong `nieshichen.lua`: tối đa 2 lần/ngày |
+| `TIME_SIGNUP` | `10` phút | Giữ `5` phút | Theo thoại gốc trong `nieshichen.lua`: báo danh 5 phút |
+| `LIMIT_FINISH`, `MISSION_MATCH`, timers | `30 * 60` giây, mission `22`, timer `41, 42, 43` | Giữ nguyên | Cốt lõi SHXT |
+| `pgaming/configserver/*`, `phanthuonghoatdong.lua` | Include & gọi override | Bỏ | Cấu hình private server ngoài bản gốc |
+| `tbBirthday0905`, `tbChangeDestiny`, `jiefangri_award`, `G_ACTIVITY`, `tbLog`, `storm/*`, `BigBoss`, `greatnight_huang_event`, `doubleexp.lua`, `activitysys/*`, `tbTalkDailyTask` | Include & hook đời sau | Bỏ / comment | Sự kiện 2009-2012 và hệ thống 6.0 ngoài SHXT |
+| `mibao_head.lua`, `shashou_mibao.lua` | Sát thủ mật bảo | Bỏ Include | Ngoài phạm vi #374 |
+| `chuangguang30*`, `npc/transfer.lua`, `item/chuangguanbaoxiang.lua` | Vượt ải 30 người (map `957`) | Không gọi từ script SHXT | Ngoài phạm vi #374 |
+| `rank_perday.lua`, `DailyRankLadderId`, `Ladder_*`, `tsk_rank_*` | Bảng xếp hạng ngày | Bỏ / comment | Ngoài phạm vi #374 |
+| `VARV_XIAONIESHICHEN_BATCH`, `VARV_BATCH_MODEL`, `npcNhiepThiTran.lua` | Tiểu Nhiếp Thí Trần & bản vá VNG 2011 | Bỏ / comment | Đời sau SHXT |
+| `tongaward_killer`, `tongaward_challengeoutoftime` | Thưởng cống hiến bang hội | Comment tạm | Chưa có hệ thống bang hội |
+
+---
+
+## Script NPC param và rơi đồ theo tỉ lệ cho nhiệm vụ boss Sát thủ (`#541`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y`:
+
+| Hàm Lua / C++ | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `GetNpcParam` (`Lua_GetNpcScriptParam`) | `0x081d5890` | Chỉ số hợp lệ là **`1..=10`** (`0 < param && param < 0xb`), đọc `Npc[idx].m_nScriptParam[param]`. | `cb_get_npc_param` (`lua_vm/api/world.rs`), `LuaNpcInfo::params: [i32; 11]` |
+| `SetNpcParam` (`Lua_SetNpcScriptParam`) | `0x081d5350` | Chỉ số hợp lệ là **`1..=10`**, ghi `Npc[idx].m_nScriptParam[param]`. | `cb_set_npc_param` (`lua_vm/api/world.rs`), `NpcOp::SetParam` |
+| `NPCINFO_GetSeries` (`Lua_NPCINFO_GetNpcSeries`) | `0x081d5750` | Trả về ngũ hành (`m_Series`) của NPC. | `cb_npcinfo_get_series` (`lua_vm/api/world.rs`) |
+| `ITEM_DropRateItem` (`Lua_ITEM_DropItemFromRate`) | `0x0816aaa0` | Chữ ký `(nNpcIndex, nCount, szDropFile, bIgnoreLucky, nLevel, nSeries)`: tham số 4 là `bIgnoreLucky` (`BOOL`), tham số 5 là `nLevel`. | `cb_item_drop_rate_item`, `NpcOp::DropRateItem` (`listen/commands.rs`) |
+
+---
+
+## Phần 26 - Kết hôn và ly hôn ở Nguyệt Lão (`#362`)
+
+Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::GetMateName(char*)` | `0x080c0db0` | Đọc `m_szMateName` (32 byte) tại `KPlayer + 0x90`. | `player.rs` (`CharacterStats::mate_name`), `jx-role/src/schema.rs` (`RoleData::mate_name`) |
+| `KPlayer::SetMateName(const char*)` | `0x080c1690` | `strncpy(this + 0x90, name, 0x20)` và đặt `0` tại `+0xaf` (tối đa **31 byte**). | `player.rs` (`set_mate_name`, cắt an toàn theo ranh giới UTF-8 `MAX_MATE_NAME_BYTES = 31`) |
+| `LuaGetPlayerMateName` (`GetMateName`) | `0x08123860` | Trả chuỗi `m_szMateName` (`""` khi `PlayerIndex` không hợp lệ). | `lua_vm/api/player.rs` (`cb_get_mate_name`) |
+| `LuaSearchPlayer` (`SearchPlayer`) | `0x08119430` | Gọi `KPlayerSet::FindRole(name)` trả `PlayerIndex` của người chơi đang online, hoặc `0` nếu không có/thiếu đối số. | `lua_vm/api/player.rs` (`cb_search_player`) |
+| `LuaDoMarry` (`DoMarry`) | `0x0811bf30` | Kiểm tra tổ đội có `m_nMemNum == 1` (đúng 2 người: đội trưởng + 1 thành viên), gọi `SetMateName` cho cả hai và gọi `KPlayerChat::MakeMate`. | `lua_vm/api/player.rs` (`cb_do_marry`), `ScriptOutcome::married_pairs` (xóa entry cũ trong `pending_dismiss_mates`) |
+| `LuaDoMarryDismiss` (`UnMarry`) | `0x081232e0` | `0` tham số (ly hôn đơn phương): nếu `GetMateName()` khác rỗng gọi `KPlayerChat::DismissMate(self, mate)`. `>= 1` tham số (đồng thuận): nhận `team_id`, kiểm tra đội đúng 2 người và `strcmp(captain.mate, member.name) == 0` rồi gọi `DismissMate`. | `lua_vm/api/player.rs` (`cb_un_marry`), `listen/commands.rs` (`pending_dismiss_mates`) |
+| `KPlayerChat::MakeMate` / `DismissMate` | `0x081dea60` / `0x081de9c0` | Gửi gói relay `(7, 7, 1, "PR_Mate\n", n1, n2)` và `(7, 10, n1, n2, "PR_Mate\n")` đồng bộ quan hệ phối ngẫu (kể cả khi một bên offline). | `ScriptOutcome::dismissed_offline_mates` + `World::pending_dismiss_mates` (xóa `mate_name` khi phối ngẫu đăng nhập lại). **Giới hạn hiện tại:** `pending_dismiss_mates` chỉ lưu in-memory; nếu server khởi động lại trước khi phối ngẫu offline đăng nhập lại (khi dùng Goddess), thay đổi phía người offline sẽ chưa tự áp dụng lại cho tới khi persist qua Goddess/relay. |
+| `LuaGetCurServerTime` (`GetCurServerTime`) | `0x0811ade0` | Trả Unix timestamp hiện tại tính bằng giây (`time(NULL)`). | `lua_vm/api/player.rs` (`cb_get_cur_server_time`) |
+| `LuaGetTempTaskValue` (`GetTaskTemp`) | `0x081303f0` | Đọc `lua_tonumber(L, lua_gettop(L))` (đối số **cuối cùng** trên stack, khớp cách `月老.lua` gọi `OtherPlayer(His_ID, GetTaskTemp, 0, 5)`). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |
+
+---
+
+## Phần 27 - Hàm Lua mission: `SubWorld`, nhắm đúng người chơi, đọc lại ngay và `OnLeave` (`#368`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y` và `re/dump/lua_functions.txt`:
+
+| Hàm / C++ | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `GetSubWorldIndex` | `0x0811d050` | Đọc global `SubWorld` làm map mục tiêu của mission | `ScriptCtx::cur_mission_world(l)` (`lua_vm/mod.rs`), rơi về `cur_world(l)` nếu `SubWorld` nil |
+| `KMission::ExecuteScript` | `0x08204420`, `0x08204240`, `0x082042f0` | Đặt global `SubWorld = world_id` (không ghi đè map của nhân vật) và truyền tham số `"dd"` cho `JoinMission(RoleIndex, camp)` / `"d"` cho `OnLeave(RoleIndex)` | `run_script_in_subworld` (`lua_vm/mod.rs`), `run_mission_player_hook` (`listen/commands.rs`) |
+| `AddMSPlayer` | `0x08147bd0` | Nhận `(mission, group)` hoặc `(mission, player_id, group)` | `cb_add_ms_player` (`lua_vm/api/mission.rs`), cập nhật snapshot ngay để đọc lại trong cùng lần chạy |
+| `DelMSPlayer` | `0x08147790` | Nhận `(mission, group)` hoặc `(mission, player_id, group)`; gọi `OnLeave(RoleIndex)` trong script mission | `cb_del_ms_player`, `MissionOp::DelPlayer` -> `run_mission_player_hook(..., "OnLeave", ...)` |
+| `Msg2MSPlayer` | `0x08146ac0` | **Lưu ý khác biệt:** bản gốc đọc tham số 3 và so với `m_nGroup` tại offset `+0xc4`; riêng `#368` chủ đích chỉnh sang nhắm theo `player_id` | `cb_msg2ms_player`, `MissionOp::MsgPlayer { player_id, .. }` |
+| `JoinMission` (`LuaPlayerJoinMission`) | `0x08146190` | Gọi `KMission::ExecuteScript(..., "JoinMission", nPlayerIndex, nCamp)` (2 tham số `(RoleIndex, camp)`) | `cb_join_mission`, `MissionOp::Join` -> `run_mission_player_hook(..., "JoinMission", &[pid, group], ...)` |
+| `GetMSIdxGroup` | `0x08145f10` | Trả về nhóm của thành viên theo `MSDIdx` (`0` nếu không có) | `cb_get_ms_idx_group` |
+| `KPlayerSet::PrepareRemove` / `PrepareLoginFailed` / `KNpc::ChangeWorld` | `0x080dcb90`, `0x080df080`, `0x0809a510` | Khi thoát game hoặc đổi map, duyệt `SubWorld[map].m_MissionArray`, xóa người chơi và gọi `OnLeave(nIndex)` | `MissionManager::remove_player_everywhere` / `remove_player_in_world`, `disconnect_session` (`listen/mod.rs`), `trigger_mission_on_leave_world` (`listen/commands.rs`) |
+
+---
+
+## Phần 28 - Nhịp hành động và cooldown kỹ năng theo khung (`#250`)
+
+Đối chiếu trực tiếp bằng Ghidra 12.2 trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm C++ | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DoSkill` | `0x0809c320` | Chặn ngay nếu `m_RegionIndex < 0` hoặc `m_eDoing == do_skill`. Với người chơi (`m_Kind == 1`): kiểm tra `m_FightMode` / safe zone, gọi `KSkillList::CanCast(m_ActiveSkillID, SubWorld.m_dwCurrentTime, m_Level)`, kiểm tra điều kiện mục tiêu/vũ khí (vtable `[6]`), rồi mới gọi `Cost`. Lỗi mục tiêu/chi phí thì không ghi timer và không trừ tài nguyên. | `Role::check_skill_cadence` / `commit_skill_timers` (`listen/mod.rs`), đặt trong `attack_player_target`, `lay_trap`, `cast` (ground/ring/self), `attack` (NPC) (`listen/commands.rs`) |
+| `KNpc::DoOrdinSkill` | `0x0809c160` | Tính `m_Frames.nTotalFrame`: nếu `m_nCharActionId == cdo_none` thì `0`; không vật lý (`m_bIsPhysical == 0`) thì `(m_CastFrame * 100) / (max(CastSpeed_Yin, CastSpeed_Yan) + 100)`; vật lý thì `(m_AttackFrame * 100) / max(max(AttackSpeed_Yin, AttackSpeed_Yan) + 100, 1)`. Chuyển `m_eDoing` sang `do_magic`/`do_attack`, dùng chung cho mọi lần đổi chiêu. | `CharacterStats::action_frames` (`player.rs`), `action_total_frames` |
+| `KSkillList::CanCast` | `0x080fc680` | Từ chối khi `nSkillID == 0`, không tìm thấy, `CurrentSkillLevel < 1`, `bForbitUse != 0`, `CheckCD(...) == 1`, hoặc `CastReqLevel > nLauncherLevel`. | `Role::check_skill_cadence` (`listen/mod.rs`) |
+| `KSkillList::CheckCD` | `0x080fc600` | Trả `(uint)(dwTime < pNpcSkill->NextCastTime)`: trước hạn bị chặn, đúng hạn (`now == NextCastTime`) và sau hạn được phép. | `now < next` trong `Role::check_skill_cadence` (`listen/mod.rs`) |
+| `KSkillList::SetNextCastTime` | `0x080fc780` | Ghi `NextCastTime = dwDelayTime + dwNowTime` và `LastCastDelay = dwDelayTime` (đơn vị: **khung 18 FPS** của `SubWorld.m_dwCurrentTime`). Khi `delay == 0`, `NextCastTime = now` nên không có cooldown tối thiểu giả. | `Role::commit_skill_timers` (`listen/mod.rs`, xóa key khi `delay <= 0`) |
+| `KNpc::SetNextSkillCastTime` | `0x0809b720` | Lấy `delay = pSkill->GetDelayPerCast(m_bRideHorse) - timeReduce` (từ `m_SkillEnhance` attrib `3` nếu trùng `nSkillId`), gọi `KSkillList::SetNextCastTime`. | `CharacterStats::skill_delay_frames` (`player.rs`) |
+| `KSkill::GetDelayPerCast` | `0x08107e90` | Trả `bRideHorse == 0 ? m_nMinTimePerCast : m_nMinTimePerCastOnHorse`. Lưu ý `skills.txt` SHXT 2006 thiếu cột `TimePerCastOnHorse`, nên parser fallback sang `TimePerCast` thay vì `0` để không mất cooldown khi lên ngựa. | `PlayerTables::load` (`player.rs`), `CharacterStats::skill_delay_frames` |
+| `KNpc::OnSkill` / `KNpc::CastMeleeSkill` | `0x0809bdb0`, `0x0809bfa0` | Chỉ gọi `SetNextSkillCastTime` sau khi `KSkill::Cast` (hoặc chiêu cận chiến `BVar2 != 0`) thực sự thực thi thành công. | `commit_skill_timers` chỉ gọi sau `try_pay_skill_cost` thành công |
+
+**Đơn vị thời gian & ranh giới:** Toàn bộ nhịp hành động (`action_ready_frame`) và cooldown từng kỹ năng (`skill_next_cast_frame`) đều chạy trên đồng hồ khung 18 FPS (`world.frames`), bỏ hẳn `Instant::now()` với biên `0.85 / 150 ms` cũ. Lệnh `aura` chỉ đổi trạng thái vòng sáng (không phải `KNpc::DoSkill`), và xung aura / missile con không ghi timer hay tạo cast mới.
+

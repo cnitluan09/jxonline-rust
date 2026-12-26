@@ -1391,6 +1391,8 @@ pub struct PlayerTables {
     pub lead_exp_share: [i32; 5],
     /// `PKRate.ini` and `PKPunish.txt`.
     pub pk: crate::pk::PkConfig,
+    /// Memoized Lua `skill_attackradius` lookups keyed by `(skill_id, level)`.
+    pub skill_range_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, i32), i32>>>,
 }
 
 /// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
@@ -1601,7 +1603,12 @@ impl PlayerTables {
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
                 let time_per_cast = tab.get_int(row, "TimePerCast", 0);
-                let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
+                // `TimePerCastOnHorse` is absent in SHXT 2006 `skills.txt`; fall back to
+                // `TimePerCast` so mounting never silently zeroes out a skill's cooldown.
+                let time_per_cast_on_horse = match tab.get(row, "TimePerCastOnHorse").map(str::trim) {
+                    Some(s) if !s.is_empty() => s.parse::<i32>().unwrap_or(time_per_cast),
+                    _ => time_per_cast,
+                };
                 let state_special_id = tab.get_int(row, "StateSpecialId", 0).max(0) as u16;
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
                 let is_exp_skill = tab.get_int(row, "IsExpSkill", 0) != 0;
@@ -1753,6 +1760,7 @@ impl PlayerTables {
             lead_levels,
             lead_exp_share,
             pk: crate::pk::PkConfig::load(root),
+            skill_range_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -1812,22 +1820,32 @@ impl PlayerTables {
     /// Evaluates `skill_attackradius` from the skill's Lua level script when declared,
     /// falling back to the static `AttackRadius` column in `Skills.txt`.
     pub fn skill_range_at_level(&self, root: &DataRoot, id: u16, level: i32) -> i32 {
-        let base = self.skill_range(id);
-        let Some(def) = self.skills.get(&id) else {
-            return base;
-        };
-        if !def
-            .lvl_settings
-            .iter()
-            .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_attackradius"))
-        {
-            return base;
+        let lv = level.max(1);
+        if let Ok(cache) = self.skill_range_cache.lock() {
+            if let Some(&cached) = cache.get(&(id, lv)) {
+                return cached;
+            }
         }
-        let attrs = eval_skill_script_attribs(root, &def.lvl_set_script, &def.lvl_settings, level.max(1));
-        attrs
-            .get("skill_attackradius")
-            .map(|&(v1, _, _)| if v1 > 0 { v1 } else { base })
-            .unwrap_or(base)
+        let base = self.skill_range(id);
+        let computed = match self.skills.get(&id) {
+            Some(def)
+                if def
+                    .lvl_settings
+                    .iter()
+                    .any(|(name, _)| name.trim().eq_ignore_ascii_case("skill_attackradius")) =>
+            {
+                let attrs = eval_skill_script_attribs(root, &def.lvl_set_script, &def.lvl_settings, lv);
+                attrs
+                    .get("skill_attackradius")
+                    .map(|&(v1, _, _)| if v1 > 0 { v1 } else { base })
+                    .unwrap_or(base)
+            }
+            _ => base,
+        };
+        if let Ok(mut cache) = self.skill_range_cache.lock() {
+            cache.insert((id, lv), computed);
+        }
+        computed
     }
 
     pub fn skill_def(&self, id: u16) -> Option<&SkillDef> {
@@ -2100,6 +2118,9 @@ pub struct DeathRevPos {
     pub mps: Option<(i32, i32)>,
 }
 
+/// Max byte length of `KPlayer::m_szMateName` (`strncpy(..., 32)` + NUL at `+0xaf`).
+pub const MAX_MATE_NAME_BYTES: usize = 31;
+
 #[derive(Clone, Debug)]
 pub struct CharacterStats {
     pub series: u8,
@@ -2189,8 +2210,16 @@ pub struct CharacterStats {
     pub timer_rest_frames: u64,
     /// `SetLogoutRV(flag)`: whether disconnecting should send player back to revive point.
     pub logout_rv: bool,
+    /// Spouse character name (`KPlayer::m_szMateName`, max 31 bytes).
+    pub mate_name: String,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
+    /// `SetPunish(flag)` (`0x081228f0`): whether death applies EXP/money/item penalties (`KNpc::DeathPunish`).
+    pub death_punish: bool,
+    /// `ForbidChangePK(flag)` (`0x08122a20`): blocks client-initiated PK mode changes (`KPlayerPK::SetNormalPKState`).
+    pub forbid_change_pk: bool,
+    /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
+    pub allow_create_team: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2403,7 +2432,11 @@ impl CharacterStats {
             timer_task_id: 0,
             timer_rest_frames: 0,
             logout_rv: false,
+            mate_name: String::new(),
             death_script: String::new(),
+            death_punish: true,
+            forbid_change_pk: false,
+            allow_create_team: true,
         }
     }
 
@@ -2417,6 +2450,15 @@ impl CharacterStats {
             None => -1,
             Some(w) => (w.detail as i32) * 100 + (w.particular as i32),
         }
+    }
+
+    pub fn set_mate_name(&mut self, name: &str) {
+        let mut end = name.len().min(MAX_MATE_NAME_BYTES);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.mate_name.clear();
+        self.mate_name.push_str(&name[..end]);
     }
 
     pub fn is_dead(&self) -> bool {
@@ -4623,17 +4665,39 @@ impl CharacterStats {
         Some((entry.level, leveled))
     }
 
-    /// Authentic JX1 per-attack/cast cycle duration in milliseconds (`nTotalFrame * 1000 / 18`).
-    pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16) -> u128 {
+    /// Authentic JX1 per-attack/cast cycle duration in 18 FPS frames (`KNpc::DoOrdinSkill` `0x0809c160`).
+    pub fn action_frames(&self, tables: &PlayerTables, skill_id: u16) -> i32 {
         let is_phys = Self::is_basic_attack(skill_id)
             || tables.skill_def(skill_id).map(|d| d.is_physical).unwrap_or(true);
         let eb = self.compute_equip_bonuses();
-        let frames = if is_phys {
+        if is_phys {
             action_total_frames(tables.attack_frame, eb.attack_speed)
         } else {
             action_total_frames(tables.cast_frame, eb.cast_speed)
+        }
+    }
+
+    /// Authentic JX1 per-attack/cast cycle duration in milliseconds (`nTotalFrame * 1000 / 18`).
+    pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16) -> u128 {
+        (self.action_frames(tables, skill_id) as u128 * 1000) / 18
+    }
+
+    /// Authentic JX1 per-skill cooldown in 18 FPS frames (`KSkill::GetDelayPerCast` `0x08107e90`).
+    /// Returns `m_nMinTimePerCastOnHorse` when mounted, else `m_nMinTimePerCast`.
+    /// Delay `0` (or negative) returns `0` — no artificial minimum cooldown.
+    pub fn skill_delay_frames(&self, tables: &PlayerTables, skill_id: u16) -> i32 {
+        if Self::is_basic_attack(skill_id) {
+            return 0;
+        }
+        let Some(def) = tables.skill_def(skill_id) else {
+            return 0;
         };
-        (frames as u128 * 1000) / 18
+        let raw = if self.horse {
+            def.time_per_cast_on_horse
+        } else {
+            def.time_per_cast
+        };
+        raw.max(0)
     }
 
     pub fn stat_line(&self, tables: &PlayerTables) -> String {
@@ -5893,6 +5957,8 @@ mod tests {
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 0,
+            next_ai_tick: 0,
+            patrol_is_chase: false,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
@@ -8878,5 +8944,25 @@ mod tests {
         assert_eq!(st.equip_from_store_box(9001, None, &tables), Err("req_vit"));
         assert_eq!(st.store_box.len(), 1);
         assert!(st.equipped[2].is_none());
+    }
+
+    #[test]
+    fn set_mate_name_truncates_safely_to_31_bytes_362() {
+        let root = DataRoot::open(std::env::temp_dir()).unwrap();
+        let tables = PlayerTables::load(&root);
+        let mut st = CharacterStats::new_wood(&tables);
+        st.set_mate_name("abcdefghij1234567890ABCDEFGHIJ12345");
+        assert_eq!(st.mate_name.len(), 31);
+        assert_eq!(st.mate_name, "abcdefghij1234567890ABCDEFGHIJ1");
+
+        // Multi-byte UTF-8 never splits mid-codepoint.
+        let vn = "NguyễnThịThuýKiềuVũTrangHoà";
+        assert!(vn.len() > MAX_MATE_NAME_BYTES);
+        st.set_mate_name(vn);
+        assert!(st.mate_name.len() <= MAX_MATE_NAME_BYTES);
+        assert!(vn.starts_with(&st.mate_name));
+
+        st.set_mate_name("");
+        assert_eq!(st.mate_name, "");
     }
 }
