@@ -20,6 +20,7 @@ RECRUITER = "script/global/各派接引弟子/昆仑接引弟子.lua"
 SKILLS_TABLE = "script/global/skills_table.lua"
 TONG_XIYAN = "script/西北北区/昆仑派/昆仑派/npc/路人_童夕颜.lua"
 XUANJIZI = "script/西北北区/昆仑派/正殿/npc/路人_璇玑子.lua"
+SNOW_LEOPARD = "script/西北北区/药王谷/雪豹洞一层/npc/战斗_kll30_雪豹.lua"
 BOM = b"\xef\xbb\xbf"
 
 EVENTSYS_MAIN_RE = re.compile(
@@ -141,12 +142,27 @@ def patch_xuanjizi_bytes(content: bytes) -> bytes:
     return bom + body
 
 
+def patch_snow_leopard_bytes(content: bytes) -> bytes:
+    """Sửa GetItemCount("Dạ Minh Châu") < 3 -> GetItemCount(111) < 3 (khớp 路人_朱缺.lua)."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    old_call = 'GetItemCount("Dạ Minh Châu")'.encode("utf-8")
+    if old_call in body:
+        body, count = re.subn(re.escape(old_call), b"GetItemCount(111)", body)
+        if count != 1:
+            raise SyncError(f"{SNOW_LEOPARD}: tìm thấy {count} chỗ GetItemCount chuỗi; không ghi")
+    elif b"GetItemCount(111)" not in body:
+        raise SyncError(f"{SNOW_LEOPARD}: không tìm thấy GetItemCount Dạ Minh Châu hay 111; không ghi")
+    return bom + body
+
+
 def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
     targets = [
         (RECRUITER, patch_recruiter_bytes),
         (SKILLS_TABLE, patch_skills_table_kl),
         (TONG_XIYAN, lambda b: patch_eventsys_to_old_main(TONG_XIYAN, b)),
         (XUANJIZI, patch_xuanjizi_bytes),
+        (SNOW_LEOPARD, patch_snow_leopard_bytes),
     ]
     writes: dict[Path, bytes] = {}
     expected: dict[Path, bytes] = {}
