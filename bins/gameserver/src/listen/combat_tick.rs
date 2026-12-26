@@ -166,6 +166,22 @@ pub(super) fn run_ondeath_script(world: &World, ev: &NpcDeathEvent) -> (Vec<Stri
     let mut death_skills_changed = false;
     let mut script_announced_news = false;
     if !ev.script.is_empty() {
+        let mut npc_info = HashMap::new();
+        let params = world
+            .npc_script_params
+            .lock()
+            .expect("npc_script_params")
+            .get(&ev.npc_id)
+            .copied()
+            .unwrap_or([0; 11]);
+        npc_info.insert(
+            ev.npc_id as i32,
+            crate::lua_vm::LuaNpcInfo {
+                series: ev.series as i32,
+                params,
+            },
+        );
+        let _npc_info_guard = crate::lua_vm::push_npc_info(npc_info);
         if let Ok((outcome, snap)) = run_role_script(world, &ev.acct, &ev.script, "OnDeath") {
             script_announced_news = outcome.has_global_news();
             // `run_role_script` already forwards `outcome.broadcasts` via `apply_mission_and_npc_ops_depth`.

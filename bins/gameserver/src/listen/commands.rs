@@ -724,6 +724,39 @@ pub(super) fn run_role_script_arg_at(
     if multi.caller.leave_team {
         crate::team::leave_party(world, acct_name);
     }
+    if !multi.caller.married_pairs.is_empty() {
+        let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
+        for (a, b) in &multi.caller.married_pairs {
+            if pending.get(a).is_some_and(|d| d == b) {
+                pending.remove(a);
+            }
+            if pending.get(b).is_some_and(|d| d == a) {
+                pending.remove(b);
+            }
+        }
+    }
+    if !multi.caller.dismissed_offline_mates.is_empty() {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
+        for (divorcer, offline_mate) in &multi.caller.dismissed_offline_mates {
+            let mut cleared_in_mem = false;
+            for acc in accounts.values_mut() {
+                if acc.active_session.is_none() {
+                    if let Some(r) = acc.role.as_mut() {
+                        if r.name == *offline_mate && r.stats.mate_name == *divorcer {
+                            r.stats.mate_name.clear();
+                            cleared_in_mem = true;
+                        }
+                    }
+                }
+            }
+            // Only enqueue pending dismissal when we couldn't clear in memory, or when
+            // Goddess is enabled (so a later LoadRole from Goddess won't resurrect mate_name).
+            if !cleared_in_mem || world.goddess.is_some() {
+                pending.insert(offline_mate.clone(), divorcer.clone());
+            }
+        }
+    }
     apply_mission_and_npc_ops(world, acct_name, &multi.caller, now);
     let mut others = Vec::with_capacity(multi.others.len());
     for (pid, (view, out)) in multi.others {
@@ -1128,6 +1161,14 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     }
 
     if !outcome.npc_ops.is_empty() {
+        let player_luck = world
+            .accounts
+            .lock()
+            .expect("accounts")
+            .get(acct_name)
+            .and_then(|a| a.role.as_ref())
+            .map(|r| r.stats.lucky())
+            .unwrap_or(0);
         let mut remaining_script_news = outcome.global_news_count();
         let mut missing_boss_spawns: Vec<(i32, String)> = Vec::new();
         let mut npcs = world.npcs.lock().expect("npcs");
@@ -1168,6 +1209,91 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                                     revive_at: now.saturating_add(*frames),
                                 };
                                 n.aggro = None;
+                            }
+                        }
+                    }
+                }
+                crate::lua_vm::NpcOp::SetParam { npc_id, idx, val } => {
+                    if *npc_id > 0 && (1..=10).contains(idx) {
+                        world
+                            .npc_script_params
+                            .lock()
+                            .expect("npc_script_params")
+                            .entry(*npc_id as u32)
+                            .or_insert([0; 11])[*idx as usize] = *val;
+                    }
+                }
+                crate::lua_vm::NpcOp::DropRateItem {
+                    npc_index,
+                    count,
+                    file,
+                    ignore_lucky,
+                    level,
+                    series,
+                } => {
+                    if *npc_index > 0 && *count > 0 && !file.is_empty() {
+                        if let Some((nw, nx, ny, nlevel, nseries)) = npcs
+                            .iter()
+                            .find(|n| n.id == *npc_index as u32)
+                            .map(|n| (n.world, n.x, n.y, n.level, n.series))
+                        {
+                            let df = Some(file.as_str());
+                            let rolls = (*count).clamp(0, 32) as u64;
+                            let belong_until = now.saturating_add(crate::item::OBJ_BELONG_TIME_TICKS);
+                            let base_seed = now ^ ((*npc_index as u64) << 16) ^ (nx as u64);
+                            let luck = if *ignore_lucky { 0 } else { player_luck };
+                            let eff_level = if *level > 0 { *level } else { nlevel as i32 };
+                            let eff_series = if (0..=4).contains(series) {
+                                *series as u8
+                            } else {
+                                nseries
+                            };
+                            let mut to_spawn = Vec::new();
+                            for i in 0..rolls {
+                                let iter_seed =
+                                    base_seed.wrapping_add(i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                                let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                                if let Some(item) = world
+                                    .item_catalog
+                                    .roll_equip_drop_for_world_with_luck_and_series(
+                                        nw,
+                                        df,
+                                        eff_level as i16,
+                                        eff_series,
+                                        luck,
+                                        uid,
+                                        iter_seed,
+                                    )
+                                {
+                                    let scatter_angle = (i as f64) * 2.399963229728653;
+                                    let scatter_r = if i == 0 {
+                                        0.0
+                                    } else {
+                                        24.0 + ((i % 3) as f64) * 14.0
+                                    };
+                                    let gx = nx + (scatter_r * scatter_angle.cos()) as i32;
+                                    let gy = ny + (scatter_r * scatter_angle.sin()) as i32;
+                                    let mut g = crate::item::GroundItem {
+                                        id: uid,
+                                        world: nw,
+                                        x: gx,
+                                        y: gy,
+                                        spawned_tick: now,
+                                        owner: (!acct_name.is_empty())
+                                            .then(|| acct_name.to_string()),
+                                        belong_until,
+                                        life_ticks: crate::item::DEFAULT_GROUND_LIFE_TICKS,
+                                        kind: crate::item::GroundKind::Item(item),
+                                    };
+                                    g.life_ticks = world.item_catalog.obj_lifetime(g.obj_idx());
+                                    to_spawn.push(g);
+                                }
+                            }
+                            if !to_spawn.is_empty() {
+                                // Release `npcs` before locking `ground_items` (strict lock order).
+                                drop(npcs);
+                                world.ground_items.lock().expect("ground_items").extend(to_spawn);
+                                npcs = world.npcs.lock().expect("npcs");
                             }
                         }
                     }
@@ -2004,6 +2130,14 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     &world.obstacles,
                     default_spawn,
                 );
+                {
+                    let mut pending = world.pending_dismiss_mates.lock().expect("pending_dismiss_mates");
+                    if pending.get(&r.name).is_some_and(|d| d == &r.stats.mate_name) {
+                        r.stats.mate_name.clear();
+                        pending.remove(&r.name);
+                        r.stat_dirty = true;
+                    }
+                }
                 restore_timed_buff_bonuses(world, &mut r.stats);
                 if r.stats.refresh_passives(&world.player_tables, || world.root.lock().expect("root")) {
                     // The saved values were cut to the maximum without the passive skills.

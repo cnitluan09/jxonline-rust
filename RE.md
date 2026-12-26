@@ -1614,3 +1614,55 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` bằng Ghidra 12.2:
 | `KSkill::Cast` / `KSkill::CastMissles` | `0x08105b70` / `0x081039e0` | NPC/Boss đi cùng đường phóng đạn với `eLauncherType = SKILL_SLT_Npc`, sinh đủ số đạn theo cấp kỹ năng và gọi sự kiện con (`Start`/`Fly`/`Collide`/`Vanish`). | `bins/gameserver/src/combat.rs` (`PendingNpcSkillCast`, `tick_npcs_with_skill_casts`), `bins/gameserver/src/listen/combat_tick.rs` (`spawn_npc_skill_missiles`) |
 | `KSkill::CastWall` / `CastSpread` / `CastCircle` / `CastZone` | `0x08106850` / `0x08105f00` / `0x08106490` / `0x08107340` | Dựng layout đạn theo `m_nChildSkillNum` đã giải từ Lua (Hà Nhân Ngã template `745` Lv.20: `357` Phi Long Tại Thiên = `4` rồng + `389` Long Chiến Vu Dã; `359` Thiên Hạ Vô Cẩu = `3` bổng; `128` Kháng Long Hữu Hối = `15` rồng) và gán `m_nFollowNpcIdx` tới thực thể đích (kể cả người chơi). | `spawn_skill_missiles_inner` (`arg = -(fnv1a(target_acct) as i64)` cho `MOVE_FOLLOW` bám người chơi; `arg > 0` cho NPC) |
 | `KMissle::DoCollision` / `ProcessDamage` / `ProcessCollision` / `CheckCollision` | `0x0808c670` / `0x0808c720` / `0x0808c950` / `0x0808ca60` | Xử lý va chạm, nổ phạm vi `DmgRange`, kích hoạt `CollideEvent` (`357 -> 389`) trên từng đạn thật. | `tick_missiles` (`NpcMissileOwner`, `NpcMissileStrike`, giữ thứ tự khóa `accounts` → `npcs` → `ground_items`), `bins/client/src/server_missile.rs` |
+
+---
+
+## Phần 25 - Rà soát script Sát thủ và Thách thức thời gian theo phạm vi SHXT (`#539`)
+
+Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `data/server/script/missions/challengeoftime/` (15 file), vì client SHXT 2006 (`data/client/`) không chứa các script này. Script làm sạch lặp lại được: `scripts/strip_post_shxt_killer_cot.py`.
+
+| Hằng số / Luật | Bản 6.0 / PGaming | Quyết định SHXT 2006 | Lý do |
+|---|---|---|---|
+| `KILLER_MAXCOUNT` | `SoLuongBossSatThuTrongNgay = 10` (`pgaming`) | Giữ `8` | Theo comment gốc trong `nieshichen.lua`: `KILLER_MAXCOUNT = 8` |
+| Số thành viên tối thiểu TTT | `SoNguoiThapNhatThamGiaVuotAi = 1` (`pgaming`) | Giữ `4` (`COT_MIN_TEAM_SIZE`) | Luật tổ đội chuẩn SHXT |
+| Số lượt TTT/ngày | `SoLanVuotAiTrongNgay = 1` (`pgaming`) | Giữ `2` (`COT_DAILY_LIMIT`) | Theo thoại gốc trong `nieshichen.lua`: tối đa 2 lần/ngày |
+| `TIME_SIGNUP` | `10` phút | Giữ `5` phút | Theo thoại gốc trong `nieshichen.lua`: báo danh 5 phút |
+| `LIMIT_FINISH`, `MISSION_MATCH`, timers | `30 * 60` giây, mission `22`, timer `41, 42, 43` | Giữ nguyên | Cốt lõi SHXT |
+| `pgaming/configserver/*`, `phanthuonghoatdong.lua` | Include & gọi override | Bỏ | Cấu hình private server ngoài bản gốc |
+| `tbBirthday0905`, `tbChangeDestiny`, `jiefangri_award`, `G_ACTIVITY`, `tbLog`, `storm/*`, `BigBoss`, `greatnight_huang_event`, `doubleexp.lua`, `activitysys/*`, `tbTalkDailyTask` | Include & hook đời sau | Bỏ / comment | Sự kiện 2009-2012 và hệ thống 6.0 ngoài SHXT |
+| `mibao_head.lua`, `shashou_mibao.lua` | Sát thủ mật bảo | Bỏ Include | Ngoài phạm vi #374 |
+| `chuangguang30*`, `npc/transfer.lua`, `item/chuangguanbaoxiang.lua` | Vượt ải 30 người (map `957`) | Không gọi từ script SHXT | Ngoài phạm vi #374 |
+| `rank_perday.lua`, `DailyRankLadderId`, `Ladder_*`, `tsk_rank_*` | Bảng xếp hạng ngày | Bỏ / comment | Ngoài phạm vi #374 |
+| `VARV_XIAONIESHICHEN_BATCH`, `VARV_BATCH_MODEL`, `npcNhiepThiTran.lua` | Tiểu Nhiếp Thí Trần & bản vá VNG 2011 | Bỏ / comment | Đời sau SHXT |
+| `tongaward_killer`, `tongaward_challengeoutoftime` | Thưởng cống hiến bang hội | Comment tạm | Chưa có hệ thống bang hội |
+
+---
+
+## Script NPC param và rơi đồ theo tỉ lệ cho nhiệm vụ boss Sát thủ (`#541`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y`:
+
+| Hàm Lua / C++ | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `GetNpcParam` (`Lua_GetNpcScriptParam`) | `0x081d5890` | Chỉ số hợp lệ là **`1..=10`** (`0 < param && param < 0xb`), đọc `Npc[idx].m_nScriptParam[param]`. | `cb_get_npc_param` (`lua_vm/api/world.rs`), `LuaNpcInfo::params: [i32; 11]` |
+| `SetNpcParam` (`Lua_SetNpcScriptParam`) | `0x081d5350` | Chỉ số hợp lệ là **`1..=10`**, ghi `Npc[idx].m_nScriptParam[param]`. | `cb_set_npc_param` (`lua_vm/api/world.rs`), `NpcOp::SetParam` |
+| `NPCINFO_GetSeries` (`Lua_NPCINFO_GetNpcSeries`) | `0x081d5750` | Trả về ngũ hành (`m_Series`) của NPC. | `cb_npcinfo_get_series` (`lua_vm/api/world.rs`) |
+| `ITEM_DropRateItem` (`Lua_ITEM_DropItemFromRate`) | `0x0816aaa0` | Chữ ký `(nNpcIndex, nCount, szDropFile, bIgnoreLucky, nLevel, nSeries)`: tham số 4 là `bIgnoreLucky` (`BOOL`), tham số 5 là `nLevel`. | `cb_item_drop_rate_item`, `NpcOp::DropRateItem` (`listen/commands.rs`) |
+
+---
+
+## Phần 26 - Kết hôn và ly hôn ở Nguyệt Lão (`#362`)
+
+Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::GetMateName(char*)` | `0x080c0db0` | Đọc `m_szMateName` (32 byte) tại `KPlayer + 0x90`. | `player.rs` (`CharacterStats::mate_name`), `jx-role/src/schema.rs` (`RoleData::mate_name`) |
+| `KPlayer::SetMateName(const char*)` | `0x080c1690` | `strncpy(this + 0x90, name, 0x20)` và đặt `0` tại `+0xaf` (tối đa **31 byte**). | `player.rs` (`set_mate_name`, cắt an toàn theo ranh giới UTF-8 `MAX_MATE_NAME_BYTES = 31`) |
+| `LuaGetPlayerMateName` (`GetMateName`) | `0x08123860` | Trả chuỗi `m_szMateName` (`""` khi `PlayerIndex` không hợp lệ). | `lua_vm/api/player.rs` (`cb_get_mate_name`) |
+| `LuaSearchPlayer` (`SearchPlayer`) | `0x08119430` | Gọi `KPlayerSet::FindRole(name)` trả `PlayerIndex` của người chơi đang online, hoặc `0` nếu không có/thiếu đối số. | `lua_vm/api/player.rs` (`cb_search_player`) |
+| `LuaDoMarry` (`DoMarry`) | `0x0811bf30` | Kiểm tra tổ đội có `m_nMemNum == 1` (đúng 2 người: đội trưởng + 1 thành viên), gọi `SetMateName` cho cả hai và gọi `KPlayerChat::MakeMate`. | `lua_vm/api/player.rs` (`cb_do_marry`), `ScriptOutcome::married_pairs` (xóa entry cũ trong `pending_dismiss_mates`) |
+| `LuaDoMarryDismiss` (`UnMarry`) | `0x081232e0` | `0` tham số (ly hôn đơn phương): nếu `GetMateName()` khác rỗng gọi `KPlayerChat::DismissMate(self, mate)`. `>= 1` tham số (đồng thuận): nhận `team_id`, kiểm tra đội đúng 2 người và `strcmp(captain.mate, member.name) == 0` rồi gọi `DismissMate`. | `lua_vm/api/player.rs` (`cb_un_marry`), `listen/commands.rs` (`pending_dismiss_mates`) |
+| `KPlayerChat::MakeMate` / `DismissMate` | `0x081dea60` / `0x081de9c0` | Gửi gói relay `(7, 7, 1, "PR_Mate\n", n1, n2)` và `(7, 10, n1, n2, "PR_Mate\n")` đồng bộ quan hệ phối ngẫu (kể cả khi một bên offline). | `ScriptOutcome::dismissed_offline_mates` + `World::pending_dismiss_mates` (xóa `mate_name` khi phối ngẫu đăng nhập lại). **Giới hạn hiện tại:** `pending_dismiss_mates` chỉ lưu in-memory; nếu server khởi động lại trước khi phối ngẫu offline đăng nhập lại (khi dùng Goddess), thay đổi phía người offline sẽ chưa tự áp dụng lại cho tới khi persist qua Goddess/relay. |
+| `LuaGetCurServerTime` (`GetCurServerTime`) | `0x0811ade0` | Trả Unix timestamp hiện tại tính bằng giây (`time(NULL)`). | `lua_vm/api/player.rs` (`cb_get_cur_server_time`) |
+| `LuaGetTempTaskValue` (`GetTaskTemp`) | `0x081303f0` | Đọc `lua_tonumber(L, lua_gettop(L))` (đối số **cuối cùng** trên stack, khớp cách `月老.lua` gọi `OtherPlayer(His_ID, GetTaskTemp, 0, 5)`). | `lua_vm/api/player.rs` (`cb_get_task_temp`) |
