@@ -640,3 +640,35 @@ cargo test -p gameserver xishan_liangshui_map_tests
   Ma, Bất Thị Ngã Thị Phong, Thủy Tinh Bình Quả) — không có NPC đời sau SHXT.
   Lưu ý đường dẫn script trong file đó hiện còn lỗi mojibake
   (`\script\ẵưÄẽầứ\ẻữẫẵ´ồ\npc\...`) cần xử lý ở task riêng nếu mở thoại NPC.
+
+---
+
+## Đồng bộ nền nhiệm vụ Côn Lôn (#560)
+
+`scripts/kunlun_data_manifest.json` liệt kê **94 script** và **18 map**: Hoàng Hà
+Nguyên Đầu (`122`), Lưu Tiên động tầng 1-6 (`125-130`), khu Côn Lôn phái
+(`131`, `132`, `135-139`, `228`), Dược Vương Cốc (`140`), Dược Vương động tầng 1
+(`141`), và Tuyết Báo động tầng 1 (`145`). Không mở phòng đệ tử `133/134` và không
+chứa các map luyện công của `#365` (`123`, `124`, `142-144`, `146-152`).
+
+```sh
+PYTHONUTF8=1 python scripts/sync_kunlun.py data/client data/server --output data --check --report /tmp/kunlun-sources.json
+PYTHONUTF8=1 python scripts/sync_kunlun.py data/client data/server --output data --report /tmp/kunlun-sources.json
+python -m unittest scripts/test_sync_kunlun.py
+cargo test -p gameserver kunlun_data_tests
+```
+
+- **Nguồn dữ liệu:** địa hình/hình ảnh `.wor` và `_Region_C.dat` lấy từ client
+  SHXT 2006 (`data/client/`). Client không có `_Region_S.dat` và 94 script khu
+  vực/tiếp dẫn (`script/global/各派接引弟子/昆仑接引弟子.lua`,
+  `script/西北北区/昆仑派/`, `script/西北北区/药王谷/` và
+  `script/西北北区/黄河源头/` thuộc phạm vi Côn Lôn), nên các file này lấy từ
+  `data/server/` (bản 6.0).
+- **Lưu ý Include ngoài manifest:** `路人_璇玑子.lua` còn `Include` tĩnh tới
+  `script/task/lv120skill/head.lua` và `script/task/150skilltask/g_task.lua`,
+  `路人_丘英.lua` tới `script/event/springfestival08/allbrother/findnpctask.lua`,
+  và `路人_童夕颜.lua` tới `script/misc/eventsys/eventsys.lua` (có sẵn ở đích);
+  các task con làm nhiệm vụ Côn Lôn cần lọc bỏ menu đời sau, giữ nguyên phạm vi
+  `#560` không sửa logic nhiệm vụ.
+- **Map `228` (Hậu sơn Côn Lôn):** vào qua NPC `路人_邵玉飞.lua` / `路人_鱼素真.lua`
+  tại map `131`, rời về `131` qua trap `昆仑后山/trap/离开.lua`.
