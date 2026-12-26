@@ -46,6 +46,7 @@ mod emei;
 mod kunlun;
 mod kunlun_disciple;
 mod six_sects;
+mod tianwang;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
     use crate::player::PlayerSkill;
