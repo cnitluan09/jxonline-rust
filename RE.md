@@ -1561,6 +1561,24 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Phần 24 - Dọn sạch phạm vi SHXT 2006 cho Phong Lăng Độ (`#551`)
+
+Đối chiếu 10 file `script/missions/fengling_ferry/*.lua`, `south_boatman_head.lua`, `north_boatman_head.lua`, `MapList.ini`, và `systemtimetask.txt`:
+
+| Thành phần | Bản 6.0 / PGaming / sửa đổi 2011 | Quyết định SHXT 2006 |
+|---|---|---|
+| `pgaming/configserver/*` (`configall.lua`, `phanthuonghoatdong.lua`, `PhongLangDo`, `TAB_LBTT`, `TAB_LBPLD`, `PhanThuong_BossThuyTacPhongLangDo`) | Hook server riêng | Loại bỏ |
+| `jiefang_jieri/200904/*` (`jf0904_act_dateS/E`, `jf0904_shuizei_IsActtime`, vật phẩm `6,1,2015`, thoại `join_shuizei_act` / `fullfill_shuizei_act`) | Sự kiện 2009 | Loại bỏ |
+| `activitysys/*`, `change_destiny/mission.lua`, `fld_addhuoyuedu` / `HUOYUEDU_TIME`, `AddStatData`, `tbLog:PlayerActionLog` | Hệ thống điểm hoạt động / thống kê / sự kiện đời sau | Loại bỏ |
+| `signet_head.lua`, drop `6,1,1094` (Thí Giả Chi ấn), `use_suizeilingpai` (`6,1,2745`), boss `1692` (Thủy Tặc Đại Đầu Lĩnh), kiểm tra `GetLastFactionNumber() == -1` (2011) | Ấn / vật phẩm / boss / ràng buộc sau SHXT | Loại bỏ |
+| `337/338/339_NewWorldParam=PARTNER_OFF` trong `MapList.ini` | Bạn đồng hành đời sau | Loại bỏ |
+| `fld_death.lua` dòng 5 | `Msg2MSAll(GetName()...)` thiếu `MISSIONID` | Sửa thành `Msg2MSAll(MISSIONID, ...)` |
+| `fld_head.lua` `fld_landingpos` & `fld_wanttakeboat` | `posation <= 0 and posation > 3` và khai báo lại `local str` | Sửa thành `or`; bỏ nhánh thừa `check_new_shuizeitask()` |
+| `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
+| Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
+
+---
+
 ## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)
 
 Đối chiếu `re/dump/src/KNpcAI.c`:
