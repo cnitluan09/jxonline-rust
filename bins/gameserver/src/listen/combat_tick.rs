@@ -958,6 +958,39 @@ pub(super) fn spawn_skill_missiles(
     );
 }
 
+fn eval_npc_child_skill_damage(
+    world: &World,
+    own: &NpcMissileOwner,
+    world_id: i32,
+    skill_id: u16,
+    skill_lv: i32,
+    resolved: &crate::player::SkillDef,
+    seed: u64,
+) -> crate::player::EvaluatedSkillDamage {
+    let base_dmg = damage_roll(own.min_dmg, own.max_dmg, seed ^ 0xA55A);
+    let mut dmg = {
+        let root = world.root.lock().expect("root");
+        crate::player::SkillDef::evaluate_skill_damage(
+            &root,
+            Some(resolved),
+            skill_id,
+            base_dmg,
+            skill_lv,
+            seed ^ 0x5A5A,
+        )
+    };
+    if let Some(npc) = world
+        .npcs
+        .lock()
+        .expect("npcs")
+        .iter()
+        .find(|n| n.id == own.npc_id && n.world == world_id && !n.state.is_dead())
+    {
+        npc.apply_base_elem_damage(&mut dmg, seed ^ 0xBA5E);
+    }
+    dmg
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_npc_skill_missiles(
     world: &World,
@@ -1346,27 +1379,15 @@ fn spawn_skill_missiles_inner(
                 };
                 let eseed = seed ^ ((esid as u64) << 16) ^ 0x51A7;
                 let child_eval = if let Some(ref own) = npc_owner {
-                    let base_dmg = damage_roll(own.min_dmg, own.max_dmg, eseed ^ 0xA55A);
-                    let mut dmg = {
-                        let root = world.root.lock().expect("root");
-                        crate::player::SkillDef::evaluate_skill_damage(
-                            &root,
-                            Some(&resolved),
-                            esid,
-                            base_dmg,
-                            elv,
-                            eseed ^ 0x5A5A,
-                        )
-                    };
-                    if let Some(npc) = world
-                        .npcs
-                        .lock()
-                        .expect("npcs")
-                        .iter()
-                        .find(|n| n.id == own.npc_id && n.world == world_id && !n.state.is_dead())
-                    {
-                        npc.apply_base_elem_damage(&mut dmg, eseed ^ 0xBA5E);
-                    }
+                    let dmg = eval_npc_child_skill_damage(
+                        world,
+                        own,
+                        world_id,
+                        esid,
+                        elv,
+                        &resolved,
+                        eseed,
+                    );
                     Some((dmg, AttackRatingSnapshot { base: 0, percent: 0 }))
                 } else {
                     let accounts = world.accounts.lock().expect("accounts");
@@ -2807,28 +2828,15 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
         };
         let esdef = &resolved;
         let eval_dmg = if let Some(ref own) = ev.npc_owner {
-            let base_dmg = damage_roll(own.min_dmg, own.max_dmg, ev.seed ^ 0xA55A);
-            let mut dmg = {
-                let root = world.root.lock().expect("root");
-                crate::player::SkillDef::evaluate_skill_damage(
-                    &root,
-                    Some(esdef),
-                    ev.event_skill_id,
-                    base_dmg,
-                    ev.event_skill_lv,
-                    ev.seed ^ 0x5A5A,
-                )
-            };
-            if let Some(npc) = world
-                .npcs
-                .lock()
-                .expect("npcs")
-                .iter()
-                .find(|n| n.id == own.npc_id && n.world == ev.world_id && !n.state.is_dead())
-            {
-                npc.apply_base_elem_damage(&mut dmg, ev.seed ^ 0xBA5E);
-            }
-            dmg
+            eval_npc_child_skill_damage(
+                world,
+                own,
+                ev.world_id,
+                ev.event_skill_id,
+                ev.event_skill_lv,
+                esdef,
+                ev.seed,
+            )
         } else {
             let accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get(&ev.acct).and_then(|a| a.role.as_ref()) else {
