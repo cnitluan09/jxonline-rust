@@ -1079,6 +1079,7 @@ fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
 
     // 2. newtaskprize.lua grants gold_id 184 (Kim Phong boots) when Uworld1001 == 50, Chính phái (shaolin -> camp 0)
     pv.stats.faction = "shaolin".into();
+    pv.stats.last_faction = 0;
     pv.stats.camp = 1;
     pv.stats.tasks.insert(1001, 50);
     let o_prize = run_script(
@@ -1469,6 +1470,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
     };
     pv2.stats.level = 10;
     pv2.stats.faction = "wudu".to_string();
+    pv2.stats.last_faction = 3;
     pv2.stats.tasks.insert(1000, 240);
 
     let o_talk = run_script(&root, &tables, &loaded_worlds, wudu_guide, "main", &mut pv2)
@@ -1533,6 +1535,7 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
         stats: CharacterStats::new_wood(&tables),
     };
     pv.stats.faction = "wudu".into();
+    pv.stats.last_faction = 3;
     pv.stats.level = 20;
     pv.stats.tasks.insert(1000, 300);
 
@@ -2106,6 +2109,7 @@ fn player_timer_mission_and_missing_lua_apis_work() {
         values: vec![0; 10],
         strings: HashMap::new(),
         members: vec![(1, 111, 1), (2, 222, 2), (3, 333, 1)],
+        member_params: HashMap::from([(2, (42, 7))]),
         timers: vec![(20, 180)],
     };
     ms.values[2] = 77;
@@ -2166,6 +2170,14 @@ local idx2, pid2 = GetNextPlayer(10, idx, 1)
 assert(idx2 == 3 and pid2 == 333)
 assert(PIdx2MSDIdx(10, 222) == 2)
 assert(MSDIdx2PIdx(10, 2) == 222)
+assert(GetMSIdxGroup(10, 2) == 2)
+assert(GetPMParam(10, 2, 1) == 42)
+assert(GetPMParam(10, 2, 2) == 7)
+SetPMParam(10, 2, 1, 99)
+HideNpc("Tướng Quân Nam Tống", 1000)
+assert(NpcIdx2PIdx(55) == 55)
+assert(NpcIdx2PIdx(0) == 0)
+AddLeadExp(500)
 Msg2MSAll(10, "all")
 Msg2MSGroup(10, "grp", 1)
 CloseMission(10)
@@ -2194,8 +2206,85 @@ end
     assert_eq!(pv.stats.death_script, r"\script\death.lua");
     assert!(out.timer_changed);
     assert_eq!(out.put_messages, vec!["hello_banner".to_string()]);
-    assert_eq!(out.npc_ops.len(), 5);
-    assert_eq!(out.mission_ops.len(), 8);
+    assert_eq!(out.npc_ops.len(), 6);
+    assert_eq!(out.mission_ops.len(), 9);
+    assert!(pv.stats.lead_exp >= 500);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
+    let root = match DataRoot::open(Path::new("../../data/server")) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(53, (1600 * 32, 3200 * 32))]);
+    let mut pv = ScriptPlayerView {
+        name: "Test".into(),
+        team: Default::default(),
+        world: 53,
+        x: 1600 * 32,
+        y: 3200 * 32,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    assert!(pv.stats.death_punish);
+    assert!(!pv.stats.forbid_change_pk);
+    assert!(pv.stats.allow_create_team);
+
+    let run = |pv: &mut ScriptPlayerView, src: &str| {
+        let st = LuaState::new().expect("lua state");
+        register_jx_api(&st);
+        let pid = 1u32;
+        let mut ctx = ScriptCtx {
+            lib: lua_lib().expect("lib"),
+            root: &root,
+            tables: &tables,
+            loaded_worlds: &loaded_worlds,
+            included: HashSet::new(),
+            tab_files: HashMap::new(),
+            ini_files: HashMap::new(),
+            caller_pid: pid,
+            players: HashMap::from([(pid, PlayerSlot::new(pv.clone()))]),
+            world_broadcasts: Vec::new(),
+            world_mission_ops: Vec::new(),
+            world_npc_ops: Vec::new(),
+            return_int: None,
+            str_stack: Vec::new(),
+            rand_seed: 1,
+            bench: None,
+        };
+        unsafe {
+            let lib = ctx.lib;
+            (lib.pushlightuserdata)(st.ptr, &mut ctx as *mut _ as *mut c_void);
+            (lib.setglobal)(st.ptr, CTX_GLOBAL.as_ptr() as *const c_char);
+            (lib.pushnumber)(st.ptr, pid as f64);
+            (lib.setglobal)(st.ptr, c"PlayerIndex".as_ptr());
+            st.exec_chunk("test_punish_flags", src).expect("load chunk");
+            let _ = (lib.getglobal)(st.ptr, b"main\0".as_ptr() as *const c_char);
+            let call_rc = (lib.pcallk)(st.ptr, 0, 0, 0, 0, ptr::null());
+            if call_rc != 0 {
+                panic!("lua error: {}", pop_err(lib, st.ptr));
+            }
+        }
+        *pv = ctx.players.remove(&pid).unwrap().view;
+    };
+
+    run(
+        &mut pv,
+        "function main()\n  SetPunish(0)\n  ForbidChangePK(1)\n  SetCreateTeam(0)\nend\n",
+    );
+    assert!(!pv.stats.death_punish);
+    assert!(pv.stats.forbid_change_pk);
+    assert!(!pv.stats.allow_create_team);
+
+    run(
+        &mut pv,
+        "function main()\n  SetPunish(1)\n  ForbidChangePK(0)\n  SetCreateTeam(1)\nend\n",
+    );
+    assert!(pv.stats.death_punish);
+    assert!(!pv.stats.forbid_change_pk);
+    assert!(pv.stats.allow_create_team);
 }
 
 #[test]
