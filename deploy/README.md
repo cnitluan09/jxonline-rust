@@ -13,8 +13,8 @@ Workflow `.github/workflows/deploy-server.yml` tự động chạy mỗi khi có
 SSH vào VPS (Ubuntu 22.04/24.04 hoặc Debian 12):
 
 ```bash
-# Cài runtime Lua 5.4
-sudo apt update && sudo apt install -y liblua5.4-0 git
+# Cài git (Lua 5.4 đã được biên dịch tĩnh sẵn trong binary gameserver)
+sudo apt update && sudo apt install -y git
 
 # Tạo thư mục server
 sudo mkdir -p /opt/jxonline/bin /opt/jxonline/data/roledb
