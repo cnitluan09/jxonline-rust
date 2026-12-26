@@ -18,7 +18,19 @@ import sync_six_sects_shxt
 MANIFEST = Path(__file__).with_name("kunlun_data_manifest.json")
 RECRUITER = "script/global/各派接引弟子/昆仑接引弟子.lua"
 SKILLS_TABLE = "script/global/skills_table.lua"
+TONG_XIYAN = "script/西北北区/昆仑派/昆仑派/npc/路人_童夕颜.lua"
+XUANJIZI = "script/西北北区/昆仑派/正殿/npc/路人_璇玑子.lua"
 BOM = b"\xef\xbb\xbf"
+
+EVENTSYS_MAIN_RE = re.compile(
+    rb"(?ms)^function main\(\)[ \t]*\r?\n.*?^end[ \t]*(?:\r?\n|$)"
+)
+EVENTSYS_INC_RE = re.compile(
+    rb'(?mi)^[ \t]*Include\("\\\\script\\\\(?:misc\\\\eventsys\\\\eventsys|dailogsys\\\\dailog)\.lua"\)[ \t]*\r?\n'
+)
+XUANJIZI_INC_RE = re.compile(
+    rb'(?mi)^[ \t]*(?:--[^\r\n]*)?Include\("\\\\script\\\\(?:task\\\\lv120skill\\\\head|misc\\\\daiyitoushi\\\\toushi_function|task\\\\150skilltask\\\\g_task|dailogsys\\\\g_dialog)\.lua"\)[^\r\n]*\r?\n'
+)
 
 KL_CHECK_YES_PATTERN = re.compile(
     rb"(?ms)^function kl_check_yes\(\)[^\r\n]*\r?\n.*?^end;[ \t]*(?:\r?\n|$)"
@@ -83,10 +95,58 @@ def patch_skills_table_kl(content: bytes) -> bytes:
     return bom + body
 
 
+def patch_eventsys_to_old_main(rel: str, content: bytes) -> bytes:
+    """Gỡ hook EventSys/dailogsys hậu SHXT và cho main() gọi thẳng old_main()."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    eol = b"\r\n" if b"\r\n" in body else b"\n"
+    if b"function old_main()" not in body:
+        raise SyncError(f"{rel}: thiếu hàm old_main(); không ghi")
+    body = EVENTSYS_INC_RE.sub(b"", body)
+    match = EVENTSYS_MAIN_RE.search(body)
+    if match is None:
+        raise SyncError(f"{rel}: không tìm thấy function main(); không ghi")
+    clean_main = (
+        b"function main()\n"
+        b"\t-- SHXT #564: di thang vao old_main().\n"
+        b"\told_main()\n"
+        b"end\n"
+    ).replace(b"\n", eol)
+    if match.group(0) != clean_main:
+        body = body[:match.start()] + clean_main + body[match.end():]
+    if b"EventSys" in body:
+        raise SyncError(f"{rel}: còn tham chiếu EventSys chưa xử lý; không ghi")
+    return bom + body
+
+
+def patch_xuanjizi_bytes(content: bytes) -> bytes:
+    """Bỏ G_TASK/lv120skill/daiyitoushi ở main() và gọi thẳng common_talk()."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    eol = b"\r\n" if b"\r\n" in body else b"\n"
+    if b"function common_talk()" not in body:
+        raise SyncError(f"{XUANJIZI}: thiếu hàm common_talk(); không ghi")
+    body = XUANJIZI_INC_RE.sub(b"", body)
+    match = EVENTSYS_MAIN_RE.search(body)
+    if match is None:
+        raise SyncError(f"{XUANJIZI}: không tìm thấy function main(); không ghi")
+    clean_main = (
+        b"function main()\n"
+        b"\t-- SHXT #564: di thang vao common_talk().\n"
+        b"\tcommon_talk()\n"
+        b"end\n"
+    ).replace(b"\n", eol)
+    if match.group(0) != clean_main:
+        body = body[:match.start()] + clean_main + body[match.end():]
+    return bom + body
+
+
 def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
     targets = [
         (RECRUITER, patch_recruiter_bytes),
         (SKILLS_TABLE, patch_skills_table_kl),
+        (TONG_XIYAN, lambda b: patch_eventsys_to_old_main(TONG_XIYAN, b)),
+        (XUANJIZI, patch_xuanjizi_bytes),
     ]
     writes: dict[Path, bytes] = {}
     expected: dict[Path, bytes] = {}
