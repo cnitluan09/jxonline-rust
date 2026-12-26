@@ -1817,6 +1817,11 @@ fn useobj_original_showladder_signboards_emit_expected_boards() {
         let map = crate::region::load_map(&root, &slot).expect("nạp map 53");
         build_map_objs(&root, &[map])
     };
+    let board1 = objs
+        .iter()
+        .find(|o| o.world == 53 && o.script.contains("巴陵县-告示牌1.lua"))
+        .expect("map 53 phải có vật thể cáo thị 巴陵县-告示牌1.lua")
+        .clone();
     let board2 = objs
         .iter()
         .find(|o| o.world == 53 && o.script.contains("巴陵县-告示牌2.lua"))
@@ -1878,6 +1883,21 @@ fn useobj_original_showladder_signboards_emit_expected_boards() {
             "unexpected response for {script}:\n{resp}"
         );
     }
+
+    {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = board1.world;
+        role.x = board1.x;
+        role.y = board1.y;
+    }
+    let board1_resp = ask(&format!("useobj {}", board1.id));
+    assert!(
+        board1_resp.contains("dlg_text Nha môn thông cáo\n")
+            && board1_resp.contains("dlg_end\n")
+            && board1_resp.ends_with("ok useobj\n"),
+        "unexpected response for 巴陵县-告示牌1.lua:\n{board1_resp}"
+    );
 
     let mut boards = vec![Vec::new(); LADDER_COUNT];
     boards[5] = vec![LadderEntry {
