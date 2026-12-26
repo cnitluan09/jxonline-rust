@@ -959,6 +959,171 @@ pub(super) fn spawn_skill_missiles(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn apply_missile_npc_hit(
+    world: &World,
+    m: &ActiveMissile,
+    npc: &mut crate::combat::NpcInstance,
+    role: &mut super::Role,
+    team_leaders: &HashMap<String, String>,
+    srv: &str,
+    now: u64,
+    tseed: u64,
+    hit_fx: &mut Vec<(i32, String)>,
+    deaths: &mut Vec<NpcDeathEvent>,
+) -> String {
+    if !attack_connects(
+        m.uses_ar,
+        m.player_ar,
+        (npc.def + npc.status.curse_def_add(now)).max(0),
+        m.eval_dmg.ignore_def,
+        tseed,
+    ) {
+        if npc.aggro.is_none() {
+            npc.next_attack_tick = now + 10;
+        }
+        npc.aggro = Some(m.acct.clone());
+        return format!("miss {}", npc.id);
+    }
+    let eff_phys = apply_curse_phys_dmg(m.phys_base, &role.status, now);
+    let mut eff_eval = m.eval_dmg.clone();
+    eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
+    let (hit_res, phys_lost) = compute_npc_hit_damage_split(
+        npc,
+        now,
+        &m.acct,
+        m.skill_lv,
+        &role.stats,
+        &eff_eval,
+        eff_phys,
+        m.elem_base,
+        m.elem,
+        tseed,
+    );
+    let dmg = hit_res.dmg;
+    let tokens = hit_res.tokens();
+    if crate::player::roll_skill_exp_gain(tseed) {
+        if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
+            let leveled = {
+                let root = world.root.lock().expect("root");
+                let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
+                role.stats.add_skill_exp_with_root(
+                    m.skill_id,
+                    gain,
+                    &world.player_tables,
+                    &root,
+                )
+            };
+            if let Some((new_lv, true)) = leveled {
+                role.pending_msgs
+                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                role.stat_dirty = true;
+            }
+        }
+    }
+    npc.record_damage(crate::combat::party_key_from(team_leaders, &m.acct), dmg);
+    npc.hp = (npc.hp - dmg).max(0);
+    // An announced missile that ends at its hit shows that hit with `mend`.
+    if m.mid == 0 || !m.col_vanish {
+        hit_fx.push((
+            m.world_id,
+            format!("mhit {} {} {}{srv}\n", m.skill_id, npc.x, npc.y),
+        ));
+    }
+    role.stats
+        .apply_steal(phys_lost, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
+    role.stat_dirty = true;
+    if npc.hp <= 0 {
+        npc.state = NpcState::Dead {
+            death_tick: now,
+            revive_at: now + npc.revive_ticks,
+        };
+        npc.aggro = None;
+        let hp_max = npc.hp_max;
+        let damage_records = npc.death_calc_exp.take_entries();
+        deaths.push(NpcDeathEvent {
+            acct: m.acct.clone(),
+            npc_id: npc.id,
+            exp: npc.exp,
+            hp_max,
+            npc_level: npc.level,
+            npc_elite: npc.elite,
+            npc_name: npc.name.clone(),
+            npc_world: npc.world,
+            npc_x: npc.x,
+            npc_y: npc.y,
+            has_drops: npc.has_drops,
+            drop_rate_file: npc.drop_rate_file.clone(),
+            treasure: npc.treasure,
+            series: npc.series,
+            script: npc.script.clone(),
+            prev_temps: m.prev_temps,
+            damage_records,
+        });
+        npc.recover_gold_data();
+        format!("hit {} {} 0 {} {tokens}{srv}", npc.id, dmg, hp_max)
+    } else {
+        if !matches!(npc.state, NpcState::Attack { .. }) {
+            npc.try_do_hurt_with_chance(
+                now,
+                m.eval_dmg.do_hurt,
+                now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            );
+        }
+        if crate::combat::roll_knockback(m.eval_dmg.knockback_pct, tseed ^ 0x4B42) {
+            let (nx, ny) = crate::combat::knockback_pos(
+                npc.x,
+                npc.y,
+                m.x as i32,
+                m.y as i32,
+                64,
+                npc.world,
+                &world.obstacles,
+            );
+            npc.x = nx;
+            npc.y = ny;
+        }
+        if npc.aggro.is_none() {
+            npc.next_attack_tick = now + 10;
+        }
+        npc.aggro = Some(m.acct.clone());
+        format!("hit {} {} {} {} {tokens}{srv}", npc.id, dmg, npc.hp, npc.hp_max)
+    }
+}
+
+fn eval_npc_child_skill_damage(
+    world: &World,
+    own: &NpcMissileOwner,
+    world_id: i32,
+    skill_id: u16,
+    skill_lv: i32,
+    resolved: &crate::player::SkillDef,
+    seed: u64,
+) -> crate::player::EvaluatedSkillDamage {
+    let base_dmg = damage_roll(own.min_dmg, own.max_dmg, seed ^ 0xA55A);
+    let mut dmg = {
+        let root = world.root.lock().expect("root");
+        crate::player::SkillDef::evaluate_skill_damage(
+            &root,
+            Some(resolved),
+            skill_id,
+            base_dmg,
+            skill_lv,
+            seed ^ 0x5A5A,
+        )
+    };
+    if let Some(npc) = world
+        .npcs
+        .lock()
+        .expect("npcs")
+        .iter()
+        .find(|n| n.id == own.npc_id && n.world == world_id && !n.state.is_dead())
+    {
+        npc.apply_base_elem_damage(&mut dmg, seed ^ 0xBA5E);
+    }
+    dmg
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_npc_skill_missiles(
     world: &World,
     cast: &crate::combat::PendingNpcSkillCast,
@@ -1346,27 +1511,15 @@ fn spawn_skill_missiles_inner(
                 };
                 let eseed = seed ^ ((esid as u64) << 16) ^ 0x51A7;
                 let child_eval = if let Some(ref own) = npc_owner {
-                    let base_dmg = damage_roll(own.min_dmg, own.max_dmg, eseed ^ 0xA55A);
-                    let mut dmg = {
-                        let root = world.root.lock().expect("root");
-                        crate::player::SkillDef::evaluate_skill_damage(
-                            &root,
-                            Some(&resolved),
-                            esid,
-                            base_dmg,
-                            elv,
-                            eseed ^ 0x5A5A,
-                        )
-                    };
-                    if let Some(npc) = world
-                        .npcs
-                        .lock()
-                        .expect("npcs")
-                        .iter()
-                        .find(|n| n.id == own.npc_id && n.world == world_id && !n.state.is_dead())
-                    {
-                        npc.apply_base_elem_damage(&mut dmg, eseed ^ 0xBA5E);
-                    }
+                    let dmg = eval_npc_child_skill_damage(
+                        world,
+                        own,
+                        world_id,
+                        esid,
+                        elv,
+                        &resolved,
+                        eseed,
+                    );
                     Some((dmg, AttackRatingSnapshot { base: 0, percent: 0 }))
                 } else {
                     let accounts = world.accounts.lock().expect("accounts");
@@ -2114,155 +2267,51 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             let expiry_only =
                 m.exact.is_none() && m.stationary_area_cells.is_some() && !m.is_range_dmg;
             if !vanished && !m.client_send && can_damage && in_reach && !expiry_only {
-                if m.npc_owner.is_none() {
-                    if let Some(role) = accounts.get_mut(&m.acct).and_then(|a| a.role.as_mut()) {
-                        for npc in npcs.iter_mut() {
-                            if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
-                                continue;
+                if let Some(role) = m
+                    .npc_owner
+                    .is_none()
+                    .then(|| accounts.get_mut(&m.acct).and_then(|a| a.role.as_mut()))
+                    .flatten()
+                {
+                    for npc in npcs.iter_mut() {
+                        if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
+                            continue;
+                        }
+                        if m.hit_ids.contains(&npc.id) {
+                            continue;
+                        }
+                        let Some((cx_pt, cy_pt)) = crate::combat::skill_cell_contact(
+                            (prev_x, prev_y), (m.x, m.y), (npc.x, npc.y), m.collid_cells,
+                        ) else {
+                            continue;
+                        };
+                        m.hit_ids.push(npc.id);
+                        collided_npc = Some(npc.id);
+                        collided_pos = Some((npc.x, npc.y));
+                        if steps_by_cell {
+                            let cell = cell_of(npc.x as f64, npc.y as f64);
+                            if !steps.iter().any(|s| s.0 == cell) {
+                                let contact = (cx_pt.round() as i32, cy_pt.round() as i32);
+                                steps.push((cell, contact, npc.id));
                             }
-                            if m.hit_ids.contains(&npc.id) {
-                                continue;
-                            }
-                            let Some((cx_pt, cy_pt)) = crate::combat::skill_cell_contact(
-                                (prev_x, prev_y), (m.x, m.y), (npc.x, npc.y), m.collid_cells,
-                            ) else {
-                                continue;
-                            };
-                            m.hit_ids.push(npc.id);
-                            collided_npc = Some(npc.id);
-                            collided_pos = Some((npc.x, npc.y));
-                            if steps_by_cell {
-                                let cell = cell_of(npc.x as f64, npc.y as f64);
-                                if !steps.iter().any(|s| s.0 == cell) {
-                                    let contact = (cx_pt.round() as i32, cy_pt.round() as i32);
-                                    steps.push((cell, contact, npc.id));
-                                }
-                            }
-                            let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
-                            if attack_connects(
-                                m.uses_ar,
-                                m.player_ar,
-                                (npc.def + npc.status.curse_def_add(now)).max(0),
-                                m.eval_dmg.ignore_def,
-                                tseed,
-                            ) {
-                                let eff_phys = apply_curse_phys_dmg(m.phys_base, &role.status, now);
-                                let mut eff_eval = m.eval_dmg.clone();
-                                eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
-                                let (hit_res, phys_lost) = compute_npc_hit_damage_split(
-                                    npc,
-                                    now,
-                                    &m.acct,
-                                    m.skill_lv,
-                                    &role.stats,
-                                    &eff_eval,
-                                    eff_phys,
-                                    m.elem_base,
-                                    m.elem,
-                                    tseed,
-                                );
-                                let dmg = hit_res.dmg;
-                                let tokens = hit_res.tokens();
-                                if crate::player::roll_skill_exp_gain(tseed) {
-                                    if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
-                                        let leveled = {
-                                            let root = world.root.lock().expect("root");
-                                            let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
-                                            role.stats.add_skill_exp_with_root(
-                                                m.skill_id,
-                                                gain,
-                                                &world.player_tables,
-                                                &root,
-                                            )
-                                        };
-                                        if let Some((new_lv, true)) = leveled {
-                                            role.pending_msgs
-                                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                                            role.stat_dirty = true;
-                                        }
-                                    }
-                                }
-                                npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
-                                npc.hp = (npc.hp - dmg).max(0);
-                                // An announced missile that ends at its hit shows that hit with `mend`.
-                                if m.mid == 0 || !m.col_vanish {
-                                    hit_fx.push((
-                                        m.world_id,
-                                        format!("mhit {} {} {}{srv}\n", m.skill_id, npc.x, npc.y),
-                                    ));
-                                }
-                                role.stats
-                                    .apply_steal(phys_lost, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
-                                if npc.hp <= 0 {
-                                    npc.state = NpcState::Dead {
-                                        death_tick: now,
-                                        revive_at: now + npc.revive_ticks,
-                                    };
-                                    npc.aggro = None;
-                                    let hp_max = npc.hp_max;
-                                    let damage_records = npc.death_calc_exp.take_entries();
-                                    deaths.push(NpcDeathEvent {
-                                        acct: m.acct.clone(),
-                                        npc_id: npc.id,
-                                        exp: npc.exp,
-                                        hp_max,
-                                        npc_level: npc.level,
-                                        npc_elite: npc.elite,
-                                        npc_name: npc.name.clone(),
-                                        npc_world: npc.world,
-                                        npc_x: npc.x,
-                                        npc_y: npc.y,
-                                        has_drops: npc.has_drops,
-                                        drop_rate_file: npc.drop_rate_file.clone(),
-                                        treasure: npc.treasure,
-                                        series: npc.series,
-                                        script: npc.script.clone(),
-                                        prev_temps: m.prev_temps,
-                                        damage_records,
-                                    });
-                                    npc.recover_gold_data();
-                                    caster_pushes.push((
-                                        m.acct.clone(),
-                                        format!("hit {} {} 0 {} {tokens}{srv}\n", npc.id, dmg, hp_max),
-                                    ));
-                                } else {
-                                    if !matches!(npc.state, NpcState::Attack { .. }) {
-                                        npc.try_do_hurt_with_chance(now, m.eval_dmg.do_hurt, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-                                    }
-                                    if crate::combat::roll_knockback(m.eval_dmg.knockback_pct, tseed ^ 0x4B42) {
-                                        let (nx, ny) = crate::combat::knockback_pos(
-                                            npc.x,
-                                            npc.y,
-                                            m.x as i32,
-                                            m.y as i32,
-                                            64,
-                                            npc.world,
-                                            &world.obstacles,
-                                        );
-                                        npc.x = nx;
-                                        npc.y = ny;
-                                    }
-                                    if npc.aggro.is_none() {
-                                        npc.next_attack_tick = now + 10;
-                                    }
-                                    npc.aggro = Some(m.acct.clone());
-                                    caster_pushes.push((
-                                        m.acct.clone(),
-                                        format!("hit {} {} {} {} {tokens}{srv}\n", npc.id, dmg, npc.hp, npc.hp_max),
-                                    ));
-                                }
-                                role.stat_dirty = true;
-                            } else {
-                                if npc.aggro.is_none() {
-                                    npc.next_attack_tick = now + 10;
-                                }
-                                npc.aggro = Some(m.acct.clone());
-                                caster_pushes.push((m.acct.clone(), format!("miss {}\n", npc.id)));
-                            }
-                            if m.col_vanish {
-                                vanished = true;
-                                break;
-                            }
+                        }
+                        let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
+                        let line = apply_missile_npc_hit(
+                            world,
+                            &m,
+                            npc,
+                            role,
+                            &team_leaders,
+                            srv,
+                            now,
+                            tseed,
+                            &mut hit_fx,
+                            &mut deaths,
+                        );
+                        caster_pushes.push((m.acct.clone(), format!("{line}\n")));
+                        if m.col_vanish {
+                            vanished = true;
+                            break;
                         }
                     }
                 }
@@ -2405,139 +2454,37 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 } else {
                     (mx, my)
                 };
-                if m.npc_owner.is_none() {
-                    if let Some(role) = accounts.get_mut(&m.acct).and_then(|a| a.role.as_mut()) {
-                        for npc in npcs.iter_mut() {
-                            if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
-                                continue;
-                            }
-                            if m.hit_ids.contains(&npc.id) {
-                                continue;
-                            }
-                            if !crate::combat::in_missile_damage_cells((ex_x, ex_y), (npc.x, npc.y), m.dmg_cells, collided_pos.is_some()) {
-                                continue;
-                            }
-                            m.hit_ids.push(npc.id);
-                            let tseed = m.seed ^ 0xD1B5 ^ (npc.id as u64);
-                            if attack_connects(
-                                m.uses_ar,
-                                m.player_ar,
-                                (npc.def + npc.status.curse_def_add(now)).max(0),
-                                m.eval_dmg.ignore_def,
-                                tseed,
-                            ) {
-                                let eff_phys = apply_curse_phys_dmg(m.phys_base, &role.status, now);
-                                let mut eff_eval = m.eval_dmg.clone();
-                                eff_eval.deadly_pct = (eff_eval.deadly_pct + role.status.curse_deadly_strike_p(now)).max(0);
-                                let (hit_res, phys_lost) = compute_npc_hit_damage_split(
-                                    npc,
-                                    now,
-                                    &m.acct,
-                                    m.skill_lv,
-                                    &role.stats,
-                                    &eff_eval,
-                                    eff_phys,
-                                    m.elem_base,
-                                    m.elem,
-                                    tseed,
-                                );
-                                let dmg = hit_res.dmg;
-                                let tokens = hit_res.tokens();
-                                if crate::player::roll_skill_exp_gain(tseed) {
-                                    if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
-                                        let leveled = {
-                                            let root = world.root.lock().expect("root");
-                                            let gain = msdef.skill_exp_gain_at_level(&root, m.skill_lv);
-                                            role.stats.add_skill_exp_with_root(
-                                                m.skill_id,
-                                                gain,
-                                                &world.player_tables,
-                                                &root,
-                                            )
-                                        };
-                                        if let Some((new_lv, true)) = leveled {
-                                            role.pending_msgs
-                                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                                            role.stat_dirty = true;
-                                        }
-                                    }
-                                }
-                                npc.record_damage(crate::combat::party_key_from(&team_leaders, &m.acct), dmg);
-                                npc.hp = (npc.hp - dmg).max(0);
-                                // An announced missile that ends at its hit shows that hit with `mend`.
-                                if m.mid == 0 || !m.col_vanish {
-                                    hit_fx.push((
-                                        m.world_id,
-                                        format!("mhit {} {} {}{srv}\n", m.skill_id, npc.x, npc.y),
-                                    ));
-                                }
-                                role.stats
-                                    .apply_steal(phys_lost, m.eval_dmg.steal_life, m.eval_dmg.steal_mana);
-                                if npc.hp <= 0 {
-                                    npc.state = NpcState::Dead {
-                                        death_tick: now,
-                                        revive_at: now + npc.revive_ticks,
-                                    };
-                                    npc.aggro = None;
-                                    let hp_max = npc.hp_max;
-                                    let damage_records = npc.death_calc_exp.take_entries();
-                                    deaths.push(NpcDeathEvent {
-                                        acct: m.acct.clone(),
-                                        npc_id: npc.id,
-                                        exp: npc.exp,
-                                        hp_max,
-                                        npc_level: npc.level,
-                                        npc_elite: npc.elite,
-                                        npc_name: npc.name.clone(),
-                                        npc_world: npc.world,
-                                        npc_x: npc.x,
-                                        npc_y: npc.y,
-                                        has_drops: npc.has_drops,
-                                        drop_rate_file: npc.drop_rate_file.clone(),
-                                        treasure: npc.treasure,
-                                        series: npc.series,
-                                        script: npc.script.clone(),
-                                        prev_temps: m.prev_temps,
-                                        damage_records,
-                                    });
-                                    npc.recover_gold_data();
-                                    role.pending_events
-                                        .push(format!("hit {} {} 0 {} {tokens}{srv}", npc.id, dmg, hp_max));
-                                } else {
-                                    if !matches!(npc.state, NpcState::Attack { .. }) {
-                                        npc.try_do_hurt_with_chance(now, m.eval_dmg.do_hurt, now ^ ((npc.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-                                    }
-                                    if crate::combat::roll_knockback(m.eval_dmg.knockback_pct, tseed ^ 0x4B42) {
-                                        let (nx, ny) = crate::combat::knockback_pos(
-                                            npc.x,
-                                            npc.y,
-                                            m.x as i32,
-                                            m.y as i32,
-                                            64,
-                                            npc.world,
-                                            &world.obstacles,
-                                        );
-                                        npc.x = nx;
-                                        npc.y = ny;
-                                    }
-                                    if npc.aggro.is_none() {
-                                        npc.next_attack_tick = now + 10;
-                                    }
-                                    npc.aggro = Some(m.acct.clone());
-                                    role.pending_events.push(format!(
-                                        "hit {} {} {} {} {tokens}{srv}",
-                                        npc.id, dmg, npc.hp, npc.hp_max
-                                    ));
-                                }
-                                role.stat_dirty = true;
-                            } else {
-                                if npc.aggro.is_none() {
-                                    npc.next_attack_tick = now + 10;
-                                }
-                                npc.aggro = Some(m.acct.clone());
-                                role.pending_events.push(format!("miss {}", npc.id));
-                            }
+                if let Some(role) = m
+                    .npc_owner
+                    .is_none()
+                    .then(|| accounts.get_mut(&m.acct).and_then(|a| a.role.as_mut()))
+                    .flatten()
+                {
+                    for npc in npcs.iter_mut() {
+                        if npc.world != m.world_id || npc.kind != 0 || npc.state.is_dead() {
+                            continue;
                         }
+                        if m.hit_ids.contains(&npc.id) {
+                            continue;
+                        }
+                        if !crate::combat::in_missile_damage_cells((ex_x, ex_y), (npc.x, npc.y), m.dmg_cells, collided_pos.is_some()) {
+                            continue;
+                        }
+                        m.hit_ids.push(npc.id);
+                        let tseed = m.seed ^ 0xD1B5 ^ (npc.id as u64);
+                        let line = apply_missile_npc_hit(
+                            world,
+                            &m,
+                            npc,
+                            role,
+                            &team_leaders,
+                            srv,
+                            now,
+                            tseed,
+                            &mut hit_fx,
+                            &mut deaths,
+                        );
+                        role.pending_events.push(line);
                     }
                 }
                 // Player explosion (`#253` PvP + NPC/Boss server missiles `#594`).
@@ -2807,28 +2754,15 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
         };
         let esdef = &resolved;
         let eval_dmg = if let Some(ref own) = ev.npc_owner {
-            let base_dmg = damage_roll(own.min_dmg, own.max_dmg, ev.seed ^ 0xA55A);
-            let mut dmg = {
-                let root = world.root.lock().expect("root");
-                crate::player::SkillDef::evaluate_skill_damage(
-                    &root,
-                    Some(esdef),
-                    ev.event_skill_id,
-                    base_dmg,
-                    ev.event_skill_lv,
-                    ev.seed ^ 0x5A5A,
-                )
-            };
-            if let Some(npc) = world
-                .npcs
-                .lock()
-                .expect("npcs")
-                .iter()
-                .find(|n| n.id == own.npc_id && n.world == ev.world_id && !n.state.is_dead())
-            {
-                npc.apply_base_elem_damage(&mut dmg, ev.seed ^ 0xBA5E);
-            }
-            dmg
+            eval_npc_child_skill_damage(
+                world,
+                own,
+                ev.world_id,
+                ev.event_skill_id,
+                ev.event_skill_lv,
+                esdef,
+                ev.seed,
+            )
         } else {
             let accounts = world.accounts.lock().expect("accounts");
             let Some(role) = accounts.get(&ev.acct).and_then(|a| a.role.as_ref()) else {
