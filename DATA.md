@@ -590,3 +590,25 @@ python3 scripts/sync_vo_dang.py "$HOME/SHXT 2006" $HOME/jxser_6_bachkim/server1
 - Test với dữ liệu cần cả bộ UI của `huynq55-v3/jxonline-data`, gồm layout
   VLOFFLINE và hình `spr/ui3/vltk_vi/`. Bản giải nén SHXT cũ thiếu các file này
   sẽ làm các test cửa hàng/túi/Kỳ Trân Các có sẵn trên main thất bại.
+
+---
+
+## Phong Lăng Độ: file tọa độ quái và làm sạch script SHXT (#551)
+
+```sh
+python scripts/sync_fengling_ferry.py --spawn-source "<đường dẫn 渡船刷怪点.txt>"
+python scripts/sync_fengling_ferry.py --check
+python -m unittest scripts/test_sync_fengling_ferry.py
+cargo test -p gameserver fengling_ferry_data_tests
+```
+
+- **Nguồn `settings/maps/中原北区/渡船/渡船刷怪点.txt` (ngoài client SHXT 2006):**
+  file này không có trong client SHXT 2006, được đồng bộ từ bản server dump cục
+  bộ `D:\Games\VLOFFLINE\Server\settings\maps\ԭ\ɴ\ɴˢֵ.txt` (tên
+  gốc GBK `中原北区\渡船\渡船刷怪点.txt`, 893 bytes, header `XPOS\tYPOS` + 63
+  dòng tọa độ; 51/63 điểm nằm trong 19 vùng `_Region_S.dat` đã nạp và không có
+  điểm nào bị chặn obstacle).
+- **Script và bảng cấu hình:** dọn sạch theo phạm vi SHXT 2006 (xem bảng quyết
+  định trong `RE.md` Phần 24). `settings/systemtimetask.txt` chuẩn hóa 3 dòng
+  lệch phút (`11:01`, `21:02`, `23:07`) về phút `0` cho cả 24 mốc `0..23`.
+  `settings/MapList.ini` bỏ `337/338/339_NewWorldParam=PARTNER_OFF`.
