@@ -1684,3 +1684,23 @@ Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `d
 | `JoinMission` (`LuaPlayerJoinMission`) | `0x08146190` | Gọi `KMission::ExecuteScript(..., "JoinMission", nPlayerIndex, nCamp)` (2 tham số `(RoleIndex, camp)`) | `cb_join_mission`, `MissionOp::Join` -> `run_mission_player_hook(..., "JoinMission", &[pid, group], ...)` |
 | `GetMSIdxGroup` | `0x08145f10` | Trả về nhóm của thành viên theo `MSDIdx` (`0` nếu không có) | `cb_get_ms_idx_group` |
 | `KPlayerSet::PrepareRemove` / `PrepareLoginFailed` / `KNpc::ChangeWorld` | `0x080dcb90`, `0x080df080`, `0x0809a510` | Khi thoát game hoặc đổi map, duyệt `SubWorld[map].m_MissionArray`, xóa người chơi và gọi `OnLeave(nIndex)` | `MissionManager::remove_player_everywhere` / `remove_player_in_world`, `disconnect_session` (`listen/mod.rs`), `trigger_mission_on_leave_world` (`listen/commands.rs`) |
+
+---
+
+## Phần 28 - Nhịp hành động và cooldown kỹ năng theo khung (`#250`)
+
+Đối chiếu trực tiếp bằng Ghidra 12.2 trên `re/dump/jx_linux_y` (6.0 Bạch Kim):
+
+| Hàm C++ | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KNpc::DoSkill` | `0x0809c320` | Chặn ngay nếu `m_RegionIndex < 0` hoặc `m_eDoing == do_skill`. Với người chơi (`m_Kind == 1`): kiểm tra `m_FightMode` / safe zone, gọi `KSkillList::CanCast(m_ActiveSkillID, SubWorld.m_dwCurrentTime, m_Level)`, kiểm tra điều kiện mục tiêu/vũ khí (vtable `[6]`), rồi mới gọi `Cost`. Lỗi mục tiêu/chi phí thì không ghi timer và không trừ tài nguyên. | `Role::check_skill_cadence` / `commit_skill_timers` (`listen/mod.rs`), đặt trong `attack_player_target`, `lay_trap`, `cast` (ground/ring/self), `attack` (NPC) (`listen/commands.rs`) |
+| `KNpc::DoOrdinSkill` | `0x0809c160` | Tính `m_Frames.nTotalFrame`: nếu `m_nCharActionId == cdo_none` thì `0`; không vật lý (`m_bIsPhysical == 0`) thì `(m_CastFrame * 100) / (max(CastSpeed_Yin, CastSpeed_Yan) + 100)`; vật lý thì `(m_AttackFrame * 100) / max(max(AttackSpeed_Yin, AttackSpeed_Yan) + 100, 1)`. Chuyển `m_eDoing` sang `do_magic`/`do_attack`, dùng chung cho mọi lần đổi chiêu. | `CharacterStats::action_frames` (`player.rs`), `action_total_frames` |
+| `KSkillList::CanCast` | `0x080fc680` | Từ chối khi `nSkillID == 0`, không tìm thấy, `CurrentSkillLevel < 1`, `bForbitUse != 0`, `CheckCD(...) == 1`, hoặc `CastReqLevel > nLauncherLevel`. | `Role::check_skill_cadence` (`listen/mod.rs`) |
+| `KSkillList::CheckCD` | `0x080fc600` | Trả `(uint)(dwTime < pNpcSkill->NextCastTime)`: trước hạn bị chặn, đúng hạn (`now == NextCastTime`) và sau hạn được phép. | `now < next` trong `Role::check_skill_cadence` (`listen/mod.rs`) |
+| `KSkillList::SetNextCastTime` | `0x080fc780` | Ghi `NextCastTime = dwDelayTime + dwNowTime` và `LastCastDelay = dwDelayTime` (đơn vị: **khung 18 FPS** của `SubWorld.m_dwCurrentTime`). Khi `delay == 0`, `NextCastTime = now` nên không có cooldown tối thiểu giả. | `Role::commit_skill_timers` (`listen/mod.rs`, xóa key khi `delay <= 0`) |
+| `KNpc::SetNextSkillCastTime` | `0x0809b720` | Lấy `delay = pSkill->GetDelayPerCast(m_bRideHorse) - timeReduce` (từ `m_SkillEnhance` attrib `3` nếu trùng `nSkillId`), gọi `KSkillList::SetNextCastTime`. | `CharacterStats::skill_delay_frames` (`player.rs`) |
+| `KSkill::GetDelayPerCast` | `0x08107e90` | Trả `bRideHorse == 0 ? m_nMinTimePerCast : m_nMinTimePerCastOnHorse`. Lưu ý `skills.txt` SHXT 2006 thiếu cột `TimePerCastOnHorse`, nên parser fallback sang `TimePerCast` thay vì `0` để không mất cooldown khi lên ngựa. | `PlayerTables::load` (`player.rs`), `CharacterStats::skill_delay_frames` |
+| `KNpc::OnSkill` / `KNpc::CastMeleeSkill` | `0x0809bdb0`, `0x0809bfa0` | Chỉ gọi `SetNextSkillCastTime` sau khi `KSkill::Cast` (hoặc chiêu cận chiến `BVar2 != 0`) thực sự thực thi thành công. | `commit_skill_timers` chỉ gọi sau `try_pay_skill_cost` thành công |
+
+**Đơn vị thời gian & ranh giới:** Toàn bộ nhịp hành động (`action_ready_frame`) và cooldown từng kỹ năng (`skill_next_cast_frame`) đều chạy trên đồng hồ khung 18 FPS (`world.frames`), bỏ hẳn `Instant::now()` với biên `0.85 / 150 ms` cũ. Lệnh `aura` chỉ đổi trạng thái vòng sáng (không phải `KNpc::DoSkill`), và xung aura / missile con không ghi timer hay tạo cast mới.
+

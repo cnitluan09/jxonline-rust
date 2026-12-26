@@ -1603,7 +1603,12 @@ impl PlayerTables {
                 let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
                 let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
                 let time_per_cast = tab.get_int(row, "TimePerCast", 0);
-                let time_per_cast_on_horse = tab.get_int(row, "TimePerCastOnHorse", 0);
+                // `TimePerCastOnHorse` is absent in SHXT 2006 `skills.txt`; fall back to
+                // `TimePerCast` so mounting never silently zeroes out a skill's cooldown.
+                let time_per_cast_on_horse = match tab.get(row, "TimePerCastOnHorse").map(str::trim) {
+                    Some(s) if !s.is_empty() => s.parse::<i32>().unwrap_or(time_per_cast),
+                    _ => time_per_cast,
+                };
                 let state_special_id = tab.get_int(row, "StateSpecialId", 0).max(0) as u16;
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
                 let is_exp_skill = tab.get_int(row, "IsExpSkill", 0) != 0;
@@ -4660,17 +4665,39 @@ impl CharacterStats {
         Some((entry.level, leveled))
     }
 
-    /// Authentic JX1 per-attack/cast cycle duration in milliseconds (`nTotalFrame * 1000 / 18`).
-    pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16) -> u128 {
+    /// Authentic JX1 per-attack/cast cycle duration in 18 FPS frames (`KNpc::DoOrdinSkill` `0x0809c160`).
+    pub fn action_frames(&self, tables: &PlayerTables, skill_id: u16) -> i32 {
         let is_phys = Self::is_basic_attack(skill_id)
             || tables.skill_def(skill_id).map(|d| d.is_physical).unwrap_or(true);
         let eb = self.compute_equip_bonuses();
-        let frames = if is_phys {
+        if is_phys {
             action_total_frames(tables.attack_frame, eb.attack_speed)
         } else {
             action_total_frames(tables.cast_frame, eb.cast_speed)
+        }
+    }
+
+    /// Authentic JX1 per-attack/cast cycle duration in milliseconds (`nTotalFrame * 1000 / 18`).
+    pub fn attack_interval_ms(&self, tables: &PlayerTables, skill_id: u16) -> u128 {
+        (self.action_frames(tables, skill_id) as u128 * 1000) / 18
+    }
+
+    /// Authentic JX1 per-skill cooldown in 18 FPS frames (`KSkill::GetDelayPerCast` `0x08107e90`).
+    /// Returns `m_nMinTimePerCastOnHorse` when mounted, else `m_nMinTimePerCast`.
+    /// Delay `0` (or negative) returns `0` — no artificial minimum cooldown.
+    pub fn skill_delay_frames(&self, tables: &PlayerTables, skill_id: u16) -> i32 {
+        if Self::is_basic_attack(skill_id) {
+            return 0;
+        }
+        let Some(def) = tables.skill_def(skill_id) else {
+            return 0;
         };
-        (frames as u128 * 1000) / 18
+        let raw = if self.horse {
+            def.time_per_cast_on_horse
+        } else {
+            def.time_per_cast
+        };
+        raw.max(0)
     }
 
     pub fn stat_line(&self, tables: &PlayerTables) -> String {
