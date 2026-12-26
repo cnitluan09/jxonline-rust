@@ -389,9 +389,14 @@ pub fn load_id_script_table(root: &mut DataRoot, vpath: &str) -> HashMap<u32, St
         let Some(id_s) = cols.next().map(str::trim) else {
             continue;
         };
-        let Some(script_s) = cols.next().map(str::trim) else {
+        let Some(script_raw) = cols.next() else {
             continue;
         };
+        let script_s = script_raw
+            .split_once("--")
+            .map(|(head, _)| head)
+            .unwrap_or(script_raw)
+            .trim();
         let Ok(id) = id_s.parse::<u32>() else {
             continue;
         };
