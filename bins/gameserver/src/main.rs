@@ -47,6 +47,8 @@ mod wudang_quest_tests;
 mod xishan_liangshui_map_tests;
 #[cfg(test)]
 mod tangmen_data_tests;
+#[cfg(test)]
+mod tong_kim_map_tests;
 
 use std::env;
 use std::io::Write;
