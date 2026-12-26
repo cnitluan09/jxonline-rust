@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Đồng bộ nền Thiên Nhẫn theo manifest và vá cục bộ SHXT (#562, #567).
+"""Đồng bộ nền Thiên Nhẫn theo manifest và vá cục bộ SHXT (#562, #567, #568).
 
 Không ghi đè trọn script/global/skills_table.lua hay các nhánh dùng chung với phái khác.
 """
@@ -61,7 +61,46 @@ def patch_skills_table_tr(content: bytes) -> bytes:
         body = body[:block.start()] + updated + body[block.end():]
     elif len(matches) > 1:
         raise SyncError(f"{SKILLS_TABLE}: có nhiều nhánh tbAllSkill.tianren")
+    return bom + body
 
+
+TRNPC01 = "script/中原北区/天忍教/天忍教室外/npc/trnpc01/trnpc01.lua"
+TRNPC03 = "script/中原北区/天忍教/天忍教室外/npc/trnpc03/trnpc03.lua"
+
+
+def patch_trnpc01_bytes(content: bytes) -> bytes:
+    """Sửa lỗi gõ nhầm Utask_world30/Uworld30 ở nhánh chuyển đổi UTask_world30 == 10."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    old = re.compile(
+        rb"Utask_world30[ \t]*=[ \t]*SetByte\(GetTask\(30\),[ \t]*1,[ \t]*127\)"
+        rb"(?P<sep>\r?\n[ \t]*)SetTask\(30,[ \t]*Uworld30\)"
+    )
+    fixed = re.compile(
+        rb"Uworld30[ \t]*=[ \t]*SetByte\(GetTask\(30\),[ \t]*1,[ \t]*127\)"
+        rb"\r?\n[ \t]*SetTask\(30,[ \t]*Uworld30\)"
+    )
+    if old.search(body):
+        body, count = old.subn(rb"Uworld30 = SetByte(GetTask(30),1,127)\g<sep>SetTask(30,Uworld30)", body)
+        if count != 1:
+            raise SyncError(f"{TRNPC01}: tìm thấy {count} nhánh Utask_world30 == 10; không ghi")
+    elif not fixed.search(body):
+        raise SyncError(f"{TRNPC01}: không tìm thấy nhánh chuyển đổi UTask_world30 == 10; không ghi")
+    return bom + body
+
+
+def patch_trnpc03_bytes(content: bytes) -> bytes:
+    """Sửa GetTask(30) == 5 -> GetByte(GetTask(30),1) == 5 để không kẹt khi byte 2 khác 0."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    old = re.compile(rb"elseif[ \t]*\(GetTask\(30\)[ \t]*==[ \t]*5\)[ \t]*then")
+    fixed = re.compile(rb"elseif[ \t]*\(GetByte\(GetTask\(30\),[ \t]*1\)[ \t]*==[ \t]*5\)[ \t]*then")
+    if old.search(body):
+        body, count = old.subn(rb"elseif (GetByte(GetTask(30),1) == 5) then", body)
+        if count != 1:
+            raise SyncError(f"{TRNPC03}: tìm thấy {count} chỗ GetTask(30) == 5; không ghi")
+    elif not fixed.search(body):
+        raise SyncError(f"{TRNPC03}: không tìm thấy GetTask(30) == 5 hay GetByte(GetTask(30),1) == 5; không ghi")
     return bom + body
 
 
@@ -69,6 +108,8 @@ def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
     targets = [
         (RECRUITER, patch_recruiter_bytes),
         (SKILLS_TABLE, patch_skills_table_tr),
+        (TRNPC01, patch_trnpc01_bytes),
+        (TRNPC03, patch_trnpc03_bytes),
     ]
     writes: dict[Path, bytes] = {}
     expected: dict[Path, bytes] = {}

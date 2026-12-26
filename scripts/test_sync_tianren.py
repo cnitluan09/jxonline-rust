@@ -88,11 +88,19 @@ class TianrenManifestTests(unittest.TestCase):
             client, server, out = (Path(tmp) / p for p in ("client", "server", "out"))
 
             for rel in manifest["scripts"]:
-                content = (
-                    b"function yes() add_tr(GetLevel()) end\n"
-                    if rel == sync_tianren.RECRUITER
-                    else b"function main() end\n"
-                )
+                if rel == sync_tianren.TRNPC01:
+                    content = (
+                        b"if (UTask_world30 == 10) then\n"
+                        b"\tUtask_world30 = SetByte(GetTask(30),1,127)\n"
+                        b"\tSetTask(30,Uworld30)\n"
+                        b"end\n"
+                    )
+                elif rel == sync_tianren.TRNPC03:
+                    content = b"elseif (GetTask(30) == 5) then\n"
+                elif rel == sync_tianren.RECRUITER:
+                    content = b"function yes() add_tr(GetLevel()) end\n"
+                else:
+                    content = b"function main() end\n"
                 self._put(server, rel, content)
             for folder in manifest["maps"].values():
                 self._put(client, f"maps/{folder}.wor", b"[MAIN]\nrect=1,2,3,4\n")
@@ -162,7 +170,7 @@ class TianrenManifestTests(unittest.TestCase):
             self.assertFalse((out / "server/script").exists())
 
 
-    def test_patch_only_updates_recruiter_and_add_tr_only(self) -> None:
+    def test_patch_only_updates_recruiter_add_tr_trnpc01_and_trnpc03(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "server"
             recruiter = self._put(root, sync_tianren.RECRUITER, b"\xef\xbb\xbfadd_tr(GetLevel())\r\n")
@@ -184,6 +192,20 @@ class TianrenManifestTests(unittest.TestCase):
                     b"end\r\n"
                 ),
             )
+            tr01 = self._put(
+                root,
+                sync_tianren.TRNPC01,
+                (
+                    b"\xef\xbb\xbfelseif (UTask_world30 == 10) then\r\n"
+                    b"\tUtask_world30 = SetByte(GetTask(30),1,127)\r\n"
+                    b"\tSetTask(30,Uworld30)\r\n"
+                ),
+            )
+            tr03 = self._put(
+                root,
+                sync_tianren.TRNPC03,
+                b"\xef\xbb\xbfelseif (GetTask(30) == 5) then\r\n",
+            )
             self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 1)
             self.assertEqual(sync_tianren.main(["--patch-only", str(root)]), 0)
             self.assertEqual(recruiter.read_bytes(), b"\xef\xbb\xbfadd_tr(10)\r\n")
@@ -195,6 +217,18 @@ class TianrenManifestTests(unittest.TestCase):
             self.assertNotIn(b"1075", tr_part)
             self.assertNotIn(b"1076", tr_part)
             self.assertIn(b"1075", other_part)
+            self.assertEqual(
+                tr01.read_bytes(),
+                (
+                    b"\xef\xbb\xbfelseif (UTask_world30 == 10) then\r\n"
+                    b"\tUworld30 = SetByte(GetTask(30),1,127)\r\n"
+                    b"\tSetTask(30,Uworld30)\r\n"
+                ),
+            )
+            self.assertEqual(
+                tr03.read_bytes(),
+                b"\xef\xbb\xbfelseif (GetByte(GetTask(30),1) == 5) then\r\n",
+            )
             self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 0)
 
 
