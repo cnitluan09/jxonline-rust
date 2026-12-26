@@ -44,6 +44,7 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 
 mod emei;
 mod kunlun;
+mod kunlun_30_40;
 mod kunlun_disciple;
 mod six_sects;
 mod tianren;
