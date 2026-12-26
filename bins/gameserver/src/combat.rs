@@ -1143,6 +1143,8 @@ pub struct NpcInstance {
     pub next_attack_tick: u64,
     pub patrol_target: Option<(i32, i32)>,
     pub next_patrol_tick: u64,
+    /// `KNpc::m_NextAITime` (`KNpcAI::Activate` `0x080a92d0`, `CheckAttackTarget` `0x080a3640`).
+    pub next_ai_tick: u64,
     /// Shared combat status (slow, stun, poison DoT, curses) used identically for PvE and PvP (`q32w`).
     pub status: CombatStatus,
     pub death_calc_exp: NpcDeathCalcExp,
@@ -1947,6 +1949,7 @@ pub fn build_npc_from_template(
         next_attack_tick: 0,
         patrol_target: None,
         next_patrol_tick: 18 + ((id as u64 * 17) % 108),
+        next_ai_tick: 0,
         status: crate::combat::CombatStatus::default(),
         death_calc_exp: NpcDeathCalcExp::default(),
         cur_camp: None,
@@ -2132,6 +2135,7 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
                 next_attack_tick: 0,
                 patrol_target: None,
                 next_patrol_tick: 18 + ((next_id as u64 * 17) % 108),
+                next_ai_tick: 0,
                 status: crate::combat::CombatStatus::default(),
                 death_calc_exp: NpcDeathCalcExp::default(),
                 cur_camp: None,
@@ -3010,6 +3014,7 @@ pub fn tick_npcs_with_skills(
                     npc.aggro = None;
                     npc.patrol_target = None;
                     npc.next_patrol_tick = now + 54;
+                    npc.next_ai_tick = 0;
                     npc.status.slow_until = 0;
                     npc.status.stun_until = 0;
                     npc.status.poison_ticks = 0;
@@ -3196,6 +3201,7 @@ pub fn tick_npcs_with_skills(
             npc.check_attack_target(None, target_dead, target_peaceful);
             if !target_valid || npc.aggro.is_none() {
                 npc.patrol_target = None;
+                npc.next_ai_tick = 0;
                 npc.aggro = None;
                 continue;
             }
@@ -3226,6 +3232,13 @@ pub fn tick_npcs_with_skills(
                     npc.patrol_target = None;
                 }
             }
+            // Mirror `KNpcAI::Activate` (`0x080a92d0`): only re-run `ProcessAIType*` once
+            // `now >= m_NextAITime`, and schedule the next roll at `now + m_AIMAXTime`
+            // (`KNpcAI::CheckAttackTarget` `0x080a3640`).
+            if now < npc.next_ai_tick {
+                continue;
+            }
+            npc.next_ai_tick = now + npc.ai_max_time as u64;
             let dist = scene_dist(npc.x, npc.y, role.x, role.y);
             let default_atk_radius = if npc.skills[0].0 > 0 {
                 player_tables
@@ -3772,6 +3785,7 @@ mod tests {
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 999,
+            next_ai_tick: 0,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
@@ -3970,6 +3984,7 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
             next_attack_tick: 999,
             patrol_target: None,
             next_patrol_tick: 999,
+            next_ai_tick: 0,
             status: CombatStatus {
                 slow_until: 0,
                 stun_until: 0,
@@ -4125,6 +4140,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             next_attack_tick: 999,
             patrol_target: None,
             next_patrol_tick: 999,
+            next_ai_tick: 0,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,
@@ -4336,6 +4352,7 @@ pc\战斗_wul20_罗宵七鬼.lua"
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 0,
+            next_ai_tick: 0,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: NpcDeathCalcExp::default(),
             cur_camp: None,
@@ -5150,7 +5167,8 @@ pc\战斗_wul20_罗宵七鬼.lua"
         let mut ground = Vec::new();
         tick_npcs(10, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
         assert_eq!(npcs[0].aggro.as_deref(), Some("hero"), "type 1 must proactively aggro");
-        tick_npcs(20, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
+        // `CheckAttackTarget` sets `m_NextAITime = now + m_AIMAXTime` (`10 + 25 = 35`).
+        tick_npcs(35, &mut acc, &mut npcs, &gold, &tables, &mut ground, &next_uid, &obs, &safe, &leaders);
         assert!(matches!(npcs[0].state, NpcState::Attack { .. }), "type 1 must attack via skill slot 2");
 
         // 2. Type 2 (low HP) flees away from the player through tick_npcs.

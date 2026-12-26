@@ -1047,6 +1047,7 @@ fn test_npc(pw: i32, id: u32, x: i32, y: i32, name: &str) -> NpcInstance {
         next_attack_tick: 0,
         patrol_target: None,
         next_patrol_tick: 0,
+        next_ai_tick: 0,
         status: crate::combat::CombatStatus::default(),
         death_calc_exp: Default::default(),
         cur_camp: None,
