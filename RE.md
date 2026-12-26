@@ -1602,3 +1602,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` bằng Ghidra 12.2:
 | `KNpc::DoOrdinSkill(pSkill, nX, nY)` | `0x0809c160` | Khi `SkillStyle != 1`, `IsPhysical == 0` và `CharAnimId != cdo_none`, tính `m_Frames.nTotalFrame = (m_CastFrame * 100) / (max(m_CurrentCastSpeed_Yin, m_CurrentCastSpeed_Yan) + 100)`, đặt `m_eDoing = do_magic`, `ClearProcessAI(this)` và `nCurrentFrame = 0` **trước** khi hiệu ứng buff được kích hoạt. | `bins/gameserver/src/listen/commands.rs` (`cast`: snapshot `cdur` trước `apply_skill_state` / `set_aura_bonus` / `recalc_equip_bonuses`) |
 | `KNpc::DoMagic()` | `0x08096e80` | Dùng cùng công thức `(m_CastFrame * 100) / (max(m_CurrentCastSpeed_Yin, m_CurrentCastSpeed_Yan) + 100)` (kẹp tối thiểu `1` khung) rồi đặt `m_eDoing = do_magic` và `ClearProcessAI(this)`. | `action_total_frames`, `attack_interval_ms` |
 | `KNpc::OnSkill()` | `0x0809bdb0` | Chờ hết `nTotalFrame` (`WaitForFrame`) mới gọi `DoStand` + `SetProcessAI`; chỉ khi đạt mốc `IsReachFrame(this, 0x3c)` (60%) mới gọi `KSkill::Cast(...)` để áp dụng buff. Vì vậy buff tăng `castspeed_v` (như Thiên Ma Giải Thể `150`, Tuyết Ảnh `109`) chỉ làm nhanh hoạt ảnh từ lần thi triển thứ 2 trở đi. | `bins/client/src/main.rs` (`is_self_cast()`), `bins/client/src/p0_ui.rs` (`tick_auto_play`) |
+
+---
+
+## Đạn server thật (`mnew`/`mend`/`mhit`) và `MOVE_FOLLOW` cho NPC/Boss (`#594`)
+
+Đối chiếu `re/dump/src/KSkill.c` và `re/dump/src/KMissle.c` cùng `data/client/script/skill/gaibang.lua` (SHXT 2006):
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KSkill::Cast` / `KSkill::CastMissles` | `0x08105b70` / `0x081039e0` | NPC/Boss đi cùng đường phóng đạn với `eLauncherType = SKILL_SLT_Npc`, sinh đủ số đạn theo cấp kỹ năng và gọi sự kiện con (`Start`/`Fly`/`Collide`/`Vanish`). | `bins/gameserver/src/combat.rs` (`PendingNpcSkillCast`, `tick_npcs_with_skill_casts`), `bins/gameserver/src/listen/combat_tick.rs` (`spawn_npc_skill_missiles`) |
+| `KSkill::CastWall` / `CastSpread` / `CastCircle` / `CastZone` | `0x08106850` / `0x08105f00` / `0x08106490` / `0x08107340` | Dựng layout đạn theo `m_nChildSkillNum` đã giải từ Lua (Hà Nhân Ngã template `745` Lv.20: `357` Phi Long Tại Thiên = `4` rồng + `389` Long Chiến Vu Dã; `359` Thiên Hạ Vô Cẩu = `3` bổng; `128` Kháng Long Hữu Hối = `15` rồng) và gán `m_nFollowNpcIdx` tới thực thể đích (kể cả người chơi). | `spawn_skill_missiles_inner` (`arg = -(fnv1a(target_acct) as i64)` cho `MOVE_FOLLOW` bám người chơi; `arg > 0` cho NPC) |
+| `KMissle::DoCollision` / `ProcessDamage` / `ProcessCollision` / `CheckCollision` | `0x0808c670` / `0x0808c720` / `0x0808c950` / `0x0808ca60` | Xử lý va chạm, nổ phạm vi `DmgRange`, kích hoạt `CollideEvent` (`357 -> 389`) trên từng đạn thật. | `tick_missiles` (`NpcMissileOwner`, `NpcMissileStrike`, giữ thứ tự khóa `accounts` → `npcs` → `ground_items`), `bins/client/src/server_missile.rs` |

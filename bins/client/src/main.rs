@@ -406,8 +406,9 @@ pub(crate) struct RemotePlayers {
     pub(crate) dead: std::collections::HashSet<u32>,
     pending_moves: Vec<(u32, Vec2, String, i32, usize)>,
     pending_jumps: Vec<(u32, JumpMotion, usize)>,
-    /// The last field is true when the server sends the missiles of the cast (`srv`).
-    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2, bool)>,
+    /// `(caster_id, act, dir, skill_id, dur, src, dst, srv, explicit_lv)`.
+    /// `srv` is true when the server sends the missiles of the cast.
+    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2, bool, Option<i32>)>,
     pub(crate) missile_ops: Vec<server_missile::MissileOp>,
     pending_mhit: Vec<(u16, Vec2)>,
     pending_leaves: Vec<u32>,
@@ -1380,6 +1381,7 @@ fn network(
                 Vec2::new(sx, sy),
                 Vec2::new(tx, ty),
                 parts.get(10) == Some(&"srv"),
+                None,
             ));
             continue;
         }
@@ -1390,6 +1392,8 @@ fn network(
             let sy = parts[5].parse::<i32>().unwrap_or(0) as f32;
             let tx = parts[6].parse::<i32>().unwrap_or(0) as f32;
             let ty = parts[7].parse::<i32>().unwrap_or(0) as f32;
+            let skill_lv = parts.get(8).and_then(|v| v.parse::<i32>().ok()).map(|lv| lv.max(1));
+            let srv = parts.get(8) == Some(&"srv") || parts.get(9) == Some(&"srv");
             if skill_id > 0 {
                 // `id = 0` skips player animation while reusing `spawn_skill_visuals` identically.
                 remote_players.pending_casts.push((
@@ -1400,7 +1404,8 @@ fn network(
                     0.4,
                     Vec2::new(sx, sy),
                     Vec2::new(tx, ty),
-                    false,
+                    srv,
+                    skill_lv,
                 ));
             }
             continue;
@@ -2986,7 +2991,7 @@ fn walk(
                                 peak_height,
                             });
                             if is_blink {
-                                actions.pending_missiles.push((710, start, end));
+                                actions.pending_missiles.push((710, None, start, end));
                                 let _ = net.tx.send(format!(
                                     "jump {} {} 710",
                                     target_scene.x as i32, target_scene.y as i32
@@ -5177,7 +5182,7 @@ fn shot(
     }
 }
 
-fn fnv1a_acct(acct: &str) -> u32 {
+pub(crate) fn fnv1a_acct(acct: &str) -> u32 {
     let mut hash: u32 = 2166136261;
     for b in acct.trim().to_ascii_lowercase().as_bytes() {
         hash ^= *b as u32;
@@ -5253,7 +5258,7 @@ fn sync_remote_players(
     }
     let casts = std::mem::take(&mut remote.pending_casts);
     let my_id = fnv1a_acct(&f.account);
-    for (id, act_str, dir, skill_id, dur, src, dst, srv) in casts {
+    for (id, act_str, dir, skill_id, dur, src, dst, srv, explicit_lv) in casts {
         let meta_opt = catalog.0.get(&skill_id);
         if id == my_id {
             if let Ok(mut p) = player_q.single_mut() {
@@ -5339,7 +5344,7 @@ fn sync_remote_players(
             if srv {
                 actions.pending_cast_effects.push((skill_id, src, dst));
             } else {
-                actions.pending_missiles.push((skill_id, src, dst));
+                actions.pending_missiles.push((skill_id, explicit_lv, src, dst));
             }
         }
     }

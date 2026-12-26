@@ -176,6 +176,7 @@ pub(crate) fn tick_server_missiles(
     // By `mid`: the entity and its skill.
     mut live: Local<std::collections::HashMap<u32, (Entity, u16)>>,
     npcs: Query<&NpcMark>,
+    player_q: Query<&crate::Player>,
     mut missiles: Query<(&mut Transform, &mut Sprite, &mut Visibility, &mut ServerMissile)>,
 ) {
     if !form.in_game {
@@ -283,10 +284,26 @@ pub(crate) fn tick_server_missiles(
         if m.new.move_kind == MOVE_FOLLOW {
             let step = m.new.flown(ticks) - m.new.flown(ticks - dt * GAME_FPS);
             let id = m.new.arg;
-            let target = npcs
-                .iter()
-                .find(|n| id != 0 && n.id as i64 == id && n.action != NpcAction::Dead)
-                .map(|n| n.render_pos);
+            let target = if id > 0 {
+                npcs.iter()
+                    .find(|n| n.id as i64 == id && n.action != NpcAction::Dead)
+                    .map(|n| n.render_pos)
+            } else if id < 0 {
+                let pid = (-id) as u32;
+                if pid == crate::fnv1a_acct(&form.account) {
+                    player_q.single().ok().map(|p| p.pos)
+                } else if !remote.dead.contains(&pid) {
+                    remote
+                        .render_positions
+                        .get(&pid)
+                        .or_else(|| remote.positions.get(&pid))
+                        .copied()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             m.follow(step, target);
             (at, heading) = (m.pos, m.vel);
         }
@@ -435,6 +452,18 @@ mod tests {
         assert_eq!(m.frame_once(5.0, 40), 0);
         assert_eq!(m.frame_once(24.5, 40), 20);
         assert_eq!(m.frame_once(60.0, 40), 39);
+    }
+
+    #[test]
+    fn a_homing_missile_parses_negative_player_target_and_follows() {
+        let new = new("mnew 15 745 357 20 0 0 24 0 5 5 24 -123456");
+        assert_eq!(new.move_kind, MOVE_FOLLOW);
+        assert_eq!(new.arg, -123456);
+        let mut m = ServerMissile { new, t: 0.0, flying: true, pos: new.start, vel: new.vel };
+        m.follow(2.0, Some(Vec2::new(0.0, 120.0)));
+        assert_eq!(m.pos, Vec2::new(0.0, 48.0));
+        m.follow(10.0, Some(Vec2::new(0.0, 120.0)));
+        assert_eq!(m.pos, Vec2::new(0.0, 120.0));
     }
 
     #[test]
