@@ -169,8 +169,22 @@ class TianwangManifestTests(unittest.TestCase):
                     'function old_main()\r\n\t-- Uworld121\r\nend\r\n'
                 ).encode("utf-8"),
             )
+            npc6 = self._put(
+                srv,
+                sync_tianwang.TWNPC06,
+                (
+                    '\ufeffInclude ("\\\\script\\\\event\\\\springfestival08\\\\allbrother\\\\findnpctask.lua")\r\n'
+                    'function main()\r\n'
+                    '\tif allbrother_0801_CheckIsDialog(205) == 1 then\r\n'
+                    '\t\tallbrother_0801_FindNpcTaskDialog(205)\r\n'
+                    '\t\treturn 0;\r\n'
+                    '\tend\r\n'
+                    '\tUTask_tw = GetTask(3)\r\n'
+                    'end\r\n'
+                ).encode("utf-8"),
+            )
 
-            self.assertEqual(len(sync_tianwang.apply_local_patches(srv)), 4)
+            self.assertEqual(len(sync_tianwang.apply_local_patches(srv)), 5)
             self.assertIn("add_tw(10)", rec.read_bytes().decode("utf-8-sig"))
             self.assertNotIn("add_tw(GetLevel())", rec.read_bytes().decode("utf-8-sig"))
             st_text = st.read_bytes().decode("utf-8-sig")
@@ -184,6 +198,10 @@ class TianwangManifestTests(unittest.TestCase):
             self.assertNotIn("EventSys", npc3_text)
             self.assertIn("old_main()", npc3_text)
             self.assertIn("Uworld121", npc3_text)
+            npc6_text = npc6.read_bytes().decode("utf-8-sig")
+            self.assertNotIn("allbrother_0801", npc6_text)
+            self.assertIn("UTask_tw = GetTask(3)", npc6_text)
+            self.assertTrue(npc6.read_bytes().startswith(b"\xef\xbb\xbf"))
             # Chạy lại idempotent.
             self.assertEqual(sync_tianwang.apply_local_patches(srv), [])
 
