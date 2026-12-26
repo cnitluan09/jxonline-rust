@@ -575,6 +575,9 @@ impl Role {
             waypoints: self.stats.waypoints.clone(),
             timer_task_id: self.stats.timer_task_id,
             timer_rest_frames: self.stats.timer_rest_frames,
+            tong_name: String::new(),
+            tong_figure: None,
+            tong_joined_at_unix: 0,
             saved_at_unix: 0,
         }
     }
@@ -835,6 +838,9 @@ pub(crate) struct World {
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
     pub(crate) missions: Mutex<crate::mission::MissionManager>,
+    /// Per-NPC script parameters (`1..=10`), matching `KNpc::m_nScriptParam`
+    /// (`Lua_GetNpcScriptParam` `0x081d5890`, `Lua_SetNpcScriptParam` `0x081d5350`).
+    pub(crate) npc_script_params: Mutex<HashMap<u32, [i32; 11]>>,
     /// In-flight ranged/thrown projectiles awaiting impact at `impact_tick` (18 FPS).
     pub(crate) projectiles: Mutex<Vec<PendingProjectile>>,
     /// Active tick-by-tick simulated missiles (radial rings, etc., 18 FPS).
@@ -997,6 +1003,7 @@ pub fn serve(
         trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(mission_mgr),
+        npc_script_params: Default::default(),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
         pending_melee: Mutex::new(Vec::new()),

@@ -16,6 +16,12 @@ mod gaibang_data_tests;
 #[cfg(test)]
 mod jail_tests;
 #[cfg(test)]
+mod killer_cot_data_tests;
+#[cfg(test)]
+mod killer_cot_scripts_tests;
+#[cfg(test)]
+mod killer_quest_tests;
+#[cfg(test)]
 mod kunlun_data_tests;
 mod item;
 mod listen;
@@ -41,6 +47,8 @@ mod wudang_quest_tests;
 mod xishan_liangshui_map_tests;
 #[cfg(test)]
 mod tangmen_data_tests;
+#[cfg(test)]
+mod tong_kim_map_tests;
 
 use std::env;
 use std::io::Write;

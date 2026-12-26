@@ -202,6 +202,7 @@ impl ScenarioWorld {
             trades: Default::default(),
             teams: Default::default(),
             missions: Default::default(),
+            npc_script_params: Default::default(),
             projectiles: Default::default(),
             missiles: Default::default(),
             pending_melee: Default::default(),
