@@ -482,6 +482,9 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `GetRestTime` | `LuaGetRestTime` | `0x8127ba0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
 | `SetPropState` | `LuaSetObjPropState` | `0x811cfc0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
 | `IncludeLib` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `IL` | `Lua_IncludeLib` | `0x8142a70` | 🟡 Một phần | Alias của `IncludeLib` (`cb_noop_zero`) |
+| `ST_GetTransLifeCount` | `LuaGetRenascenceCount` | `0x81d5b10` | 🟡 Một phần | Stub trả `0` (`cb_noop_zero`, SHXT không có chuyển sinh) |
+| `Ladder_NewLadder` | `Lua_SDBLadder_NewLadderData` | `0x81704f0` | 🟡 Một phần | Stub (`cb_noop_zero`, chưa có relay ladder) |
 | `AddNote` | `LuaAddNote` | `0x8131850` | ✅ Có | `cb_add_note` |
 | `GetLastFactionNumber` | `LuaGetLastAddFactionNumber` | `0x8121ff0` | ✅ Có | `cb_get_last_faction_number` |
 | `SetLastFactionNumber` | `LuaSetLastAddFactionNumber` | `0x8121f70` | 🟡 Một phần | Stub (`cb_noop_zero`) |
@@ -1520,6 +1523,31 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 ---
 
+## Lua API Mission và NPC cho Tống Kim cổ điển (`#526`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaGetPlayerMissionGroup` (`GetMSIdxGroup`) | `0x08145f10` | Trả về `group` của thành viên tại vị trí 1-based `msd_idx` trong mission (hoặc `0` nếu không có). | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_get_ms_idx_group`) |
+| `LuaGetMissionPlayerParam` (`GetPMParam`) | `0x08148380` | Đọc `param1` / `param2` của thành viên tại `msd_idx` trong mission. | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_get_pm_param`), `MissionSnapshot::member_params` |
+| `LuaSetMissionPlayerParam` (`SetPMParam`) | `0x081486b0` | Ghi `param1` / `param2` của thành viên tại `msd_idx` trong mission. | `bins/gameserver/src/lua_vm/api/mission.rs` (`cb_set_pm_param`), `MissionOp::SetParam`, `Mission::set_param` |
+| `LuaHideNpc` (`HideNpc`) | `0x0811d400` | Ẩn NPC trùng tên trong subworld hiện tại trong `frames` khung (hoặc hiện lại nếu `0`). | `bins/gameserver/src/lua_vm/api/world.rs` (`cb_hide_npc`), `NpcOp::Hide` |
+| `LuaNpcIndexToPlayerIndex` (`NpcIdx2PIdx`) | `0x08138fb0` | Chuyển chỉ số NPC của người chơi sang player index/ID (`> 0`). | `bins/gameserver/src/lua_vm/api/world.rs` (`cb_npc_idx2pidx`) |
+| `LuaAddLeadExp` (`AddLeadExp`) | `0x08123270` | Cộng kinh nghiệm thống lĩnh cho người chơi hiện tại. | `bins/gameserver/src/lua_vm/api/player.rs` (`cb_add_lead_exp`) |
+
+---
+
+## Cờ phạt chết và khóa đổi PK trong chiến trường (`#525`)
+
+| Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `LuaSetDeathPunish` (`SetPunish`) | `0x081228f0` | Bật/tắt cờ phạt khi chết của người chơi (`m_bDeathPunish`); khi bằng `0`, chết trong chiến trường không mất EXP, tiền hoặc rơi đồ. | `PlayerStats::death_punish`, `cb_set_punish`, `bins/gameserver/src/pk.rs` (`settle`), `bins/gameserver/src/combat.rs` |
+| `LuaForbidChangePKFlag` (`ForbidChangePK`) | `0x08122a20` | Đặt `m_bForbidClientChangePKFlag`; chặn người chơi tự đổi chế độ PK phía client. | `PlayerStats::forbid_change_pk`, `cb_forbid_change_pk`, `bins/gameserver/src/listen/commands.rs` (`"pk"`) |
+| `KPlayerPK::SetNormalPKState` | `0x080dad60` | Chỉ cho phép đổi chế độ PK khi `bForce != 0` hoặc `m_bForbidClientChangePKFlag == 0`. | `bins/gameserver/src/listen/commands.rs` (`"pk"`) |
+| `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Bật/tắt quyền tạo/mời tổ đội của người chơi trong chiến trường. | `PlayerStats::allow_create_team`, `cb_set_create_team`, `bins/gameserver/src/team/glue.rs` (`"team_invite"`) |
+| `KNpc::DeathPunish` | `0x08098140` | Bỏ qua phạt EXP, tiền và rơi đồ khi người chơi có cờ `death_punish == false`. | `bins/gameserver/src/pk.rs`, `bins/gameserver/src/combat.rs` |
+
+---
+
 ## Phần 23 - Đọc/ghi người chơi theo biến toàn cục `PlayerIndex` (`#361`)
 
 Đối chiếu trực tiếp disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim):
@@ -1530,3 +1558,21 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `GetPlayerIndex(lua_State*)` | `0x0811db20` | Đọc global `"PlayerIndex"`: nếu `nil`, không phải số, hoặc ngoài `1..=1199` trả `-1`. Kiểm tra `Player[idx].m_nIndex` (offset `+0x20404`): phải thỏa `0 <= m_nIndex < MAX_NPC` (`[0x82bb4a8]`), ngược lại trả `-1` (người đã thoát có `m_nIndex` không hợp lệ). | `lua_vm/mod.rs` (`ScriptCtx::current_player_id`) |
 | `LuaGetTeamMemberId` (`GetTeamMember`) | `0x08127510` | Gọi `GetPlayerIndex(L)` để lấy đội của người chơi hiện tại, trả `nCaptain` (slot `1`) hoặc thành viên thứ `n` (`2..=8`), nếu không hợp lệ đẩy `-1.0`. | `lua_vm/api/player.rs` (`cb_get_team_member` trả `fnv1a(acct)` khớp `PlayerIndex`) |
 | Callback khi `GetPlayerIndex(L) <= 0` | `0x0813aaf0`, `0x08127fb0`, `0x081246c0`, `0x08129140`, `0x081290d0`, `0x08128780`, `0x08124d50`, `0x08124430`, `0x08127460` | Không báo lỗi Lua và không tác động lên người chơi khác: `GetTask`/`GetName` đẩy `nil`; `GetLevel` trả `0` giá trị (`nil`); `GetCash`/`Pay`/`GetTeamSize` đẩy `0`; `SetTask`/`Earn`/`Msg2Player`/`Say`/`Talk` bỏ qua (no-op, trả `0`). | `lua_vm/api/*.rs` (`cur_player` / `cur_slot_mut`), `listen/commands.rs` (`run_role_script_arg`, `apply_other_script_players_locked`, `deliver_other_script_players`) |
+
+---
+
+## Phần 24 - Dọn sạch phạm vi SHXT 2006 cho Phong Lăng Độ (`#551`)
+
+Đối chiếu 10 file `script/missions/fengling_ferry/*.lua`, `south_boatman_head.lua`, `north_boatman_head.lua`, `MapList.ini`, và `systemtimetask.txt`:
+
+| Thành phần | Bản 6.0 / PGaming / sửa đổi 2011 | Quyết định SHXT 2006 |
+|---|---|---|
+| `pgaming/configserver/*` (`configall.lua`, `phanthuonghoatdong.lua`, `PhongLangDo`, `TAB_LBTT`, `TAB_LBPLD`, `PhanThuong_BossThuyTacPhongLangDo`) | Hook server riêng | Loại bỏ |
+| `jiefang_jieri/200904/*` (`jf0904_act_dateS/E`, `jf0904_shuizei_IsActtime`, vật phẩm `6,1,2015`, thoại `join_shuizei_act` / `fullfill_shuizei_act`) | Sự kiện 2009 | Loại bỏ |
+| `activitysys/*`, `change_destiny/mission.lua`, `fld_addhuoyuedu` / `HUOYUEDU_TIME`, `AddStatData`, `tbLog:PlayerActionLog` | Hệ thống điểm hoạt động / thống kê / sự kiện đời sau | Loại bỏ |
+| `signet_head.lua`, drop `6,1,1094` (Thí Giả Chi ấn), `use_suizeilingpai` (`6,1,2745`), boss `1692` (Thủy Tặc Đại Đầu Lĩnh), kiểm tra `GetLastFactionNumber() == -1` (2011) | Ấn / vật phẩm / boss / ràng buộc sau SHXT | Loại bỏ |
+| `337/338/339_NewWorldParam=PARTNER_OFF` trong `MapList.ini` | Bạn đồng hành đời sau | Loại bỏ |
+| `fld_death.lua` dòng 5 | `Msg2MSAll(GetName()...)` thiếu `MISSIONID` | Sửa thành `Msg2MSAll(MISSIONID, ...)` |
+| `fld_head.lua` `fld_landingpos` & `fld_wanttakeboat` | `posation <= 0 and posation > 3` và khai báo lại `local str` | Sửa thành `or`; bỏ nhánh thừa `check_new_shuizeitask()` |
+| `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
+| Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
