@@ -174,6 +174,16 @@ impl Mission {
             .collect()
     }
 
+    pub fn set_param(&mut self, msd_idx: usize, param_idx: i32, val: i32) {
+        if let Some(Some(m)) = msd_idx.checked_sub(1).and_then(|i| self.members.get_mut(i)) {
+            match param_idx {
+                1 => m.param1 = val,
+                2 => m.param2 = val,
+                _ => {}
+            }
+        }
+    }
+
     /// Mirrors `StartMissionTimer(nMissionId, nTimerId, nTimeInterval)` (`0x08149e30`).
     /// `timer_id` is masked with `0xffff` matching `jx_linux_y`.
     pub fn start_timer(&mut self, timer_id: u32, interval_frames: u64) -> bool {
@@ -332,11 +342,37 @@ impl MissionManager {
         self.active.get_mut(&(world_id, mission_id))
     }
 
-    pub fn remove_player_everywhere(&mut self, acct: &str) {
+    /// Removes `acct` from every active mission across all worlds.
+    /// Returns `(world_id, script)` for each mission that actually contained `acct`
+    /// so callers can invoke `OnLeave` (matching `KPlayerSet::PrepareRemove` `0x080dcb90`
+    /// and `KPlayerSet::PrepareLoginFailed` `0x080df080`).
+    pub fn remove_player_everywhere(&mut self, acct: &str) -> Vec<(i32, String)> {
         let pid = ParticipantId::Player(acct.to_string());
-        for m in self.active.values_mut() {
-            m.remove_member(&pid);
+        let mut left = Vec::new();
+        for (&(world_id, mission_id), m) in &mut self.active {
+            if m.remove_member(&pid) {
+                if let Some(script) = self.mission_scripts.get(&mission_id).cloned() {
+                    left.push((world_id, script));
+                }
+            }
         }
+        left
+    }
+
+    /// Removes `acct` from every active mission on `world_id`.
+    /// Returns `(world_id, script)` for each mission that actually contained `acct`
+    /// so callers can invoke `OnLeave` (matching `KNpc::ChangeWorld` `0x0809a510`).
+    pub fn remove_player_in_world(&mut self, world_id: i32, acct: &str) -> Vec<(i32, String)> {
+        let pid = ParticipantId::Player(acct.to_string());
+        let mut left = Vec::new();
+        for (&(w, mission_id), m) in &mut self.active {
+            if w == world_id && m.remove_member(&pid) {
+                if let Some(script) = self.mission_scripts.get(&mission_id).cloned() {
+                    left.push((w, script));
+                }
+            }
+        }
+        left
     }
 
     /// Advances all mission timers by 1 frame (18 FPS) and returns those that fired.

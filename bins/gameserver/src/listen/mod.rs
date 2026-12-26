@@ -819,6 +819,7 @@ pub(crate) struct World {
     pub(crate) npcs: Mutex<Vec<NpcInstance>>,
     map_objs: Vec<MapObjInstance>,
     pub(crate) gold_templates: NpcGoldTemplateTable,
+    pub(crate) npc_templates: NpcTemplateTable,
     pub(crate) item_catalog: ItemCatalog,
     /// `[Repair]` scaling parameters loaded from `settings/item/ABradeRate.ini`.
     pub(crate) repair_params: crate::item::RepairParams,
@@ -984,6 +985,7 @@ pub fn serve(
         npcs: Mutex::new(npc_instances),
         map_objs,
         gold_templates,
+        npc_templates: templates,
         item_catalog,
         repair_params,
         ground_items: Mutex::new(Vec::new()),
@@ -1015,6 +1017,7 @@ pub fn serve(
     let started = Instant::now();
     let mut next_tick = started;
     let mut npc_projectiles: Vec<crate::combat::PendingNpcProjectile> = Vec::new();
+    let mut pending_npc_casts: Vec<crate::combat::PendingNpcSkillCast> = Vec::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1171,10 +1174,11 @@ pub fn serve(
                         &world.next_uid,
                         &team_leaders,
                     ));
-                    d.extend(crate::combat::tick_npcs_with_skills(
+                    d.extend(crate::combat::tick_npcs_with_skill_casts(
                         now,
                         Some(&root),
                         &mut npc_projectiles,
+                        Some(&mut pending_npc_casts),
                         &mut accounts,
                         &mut npcs,
                         &world.gold_templates,
@@ -1222,6 +1226,9 @@ pub fn serve(
             tick_projectiles(&world, now);
             tick_pending_melee(&world, now);
             tick_pending_casts(&world, now);
+            for cast in pending_npc_casts.drain(..) {
+                combat_tick::spawn_npc_skill_missiles(&world, &cast, 0, now);
+            }
             tick_missiles(&world, now);
             crate::trade::tick(&world, now);
             crate::team::tick(&world, now);
@@ -1324,11 +1331,28 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     }
     crate::trade::close_for_player(world, acct_name, "disconnected");
     crate::team::leave_party(world, acct_name);
-    world
+    let left_missions = world
         .missions
         .lock()
         .expect("missions")
         .remove_player_everywhere(acct_name);
+    if !left_missions.is_empty() {
+        let now = world.frames.load(Ordering::Relaxed);
+        let pid = crate::team::fnv1a(acct_name);
+        for (wid, script) in left_missions {
+            commands::run_mission_player_hook(
+                world,
+                wid,
+                &script,
+                "OnLeave",
+                acct_name,
+                pid,
+                &[pid as i64],
+                now,
+                0,
+            );
+        }
+    }
     let (data, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {

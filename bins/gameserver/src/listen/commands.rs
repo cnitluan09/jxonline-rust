@@ -847,6 +847,12 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         Some((i + 1, pid, mem.group))
                     })
                     .collect();
+                let member_params: HashMap<usize, (i32, i32)> = m
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, slot)| slot.as_ref().map(|mem| (i + 1, (mem.param1, mem.param2))))
+                    .collect();
                 let timers = m
                     .timers
                     .iter()
@@ -860,6 +866,7 @@ pub(super) fn build_lua_world_snapshot(world: &World, acct_name: &str) -> crate:
                         values: m.values.to_vec(),
                         strings: m.strings.clone(),
                         members,
+                        member_params,
                         timers,
                     },
                 )
@@ -931,18 +938,54 @@ pub(super) fn run_mission_script_hook(
     }
 }
 
-fn resolve_mission_acct(world: &World, player_id: u32, fallback_acct: &str) -> String {
+pub(super) fn resolve_mission_acct(
+    world: &World,
+    player_id: u32,
+    fallback_acct: &str,
+) -> Option<String> {
     if player_id == 0 {
-        return fallback_acct.to_string();
+        return if fallback_acct.is_empty() {
+            None
+        } else {
+            Some(fallback_acct.to_string())
+        };
     }
     let accounts = world.accounts.lock().expect("accounts");
-    if let Some((acct, _)) = accounts
+    accounts
         .iter()
         .find(|(acct, _)| crate::team::fnv1a(acct) == player_id)
-    {
-        return acct.clone();
+        .map(|(acct, _)| acct.clone())
+}
+
+/// Removes `acct_name` from all active missions on `left_world` and executes `OnLeave`
+/// for each mission it belonged to (matching `KNpc::ChangeWorld` at `0x0809a510`).
+pub(super) fn trigger_mission_on_leave_world(
+    world: &World,
+    acct_name: &str,
+    left_world: i32,
+    now: u64,
+) {
+    let left_missions = world
+        .missions
+        .lock()
+        .expect("missions")
+        .remove_player_in_world(left_world, acct_name);
+    if !left_missions.is_empty() {
+        let pid = crate::team::fnv1a(acct_name);
+        for (wid, script) in left_missions {
+            run_mission_player_hook(
+                world,
+                wid,
+                &script,
+                "OnLeave",
+                acct_name,
+                pid,
+                &[pid as i64],
+                now,
+                0,
+            );
+        }
     }
-    fallback_acct.to_string()
 }
 
 pub(super) fn run_mission_player_hook(
@@ -951,27 +994,41 @@ pub(super) fn run_mission_player_hook(
     script: &str,
     func: &str,
     target_acct: &str,
-    _player_id: u32,
-    arg: i64,
+    player_id: u32,
+    args: &[i64],
     now: u64,
     depth: u8,
 ) {
     if depth >= 3 || script.is_empty() || target_acct.is_empty() {
         return;
     }
+    let effective_pid = if player_id != 0 {
+        player_id
+    } else {
+        crate::team::fnv1a(target_acct)
+    };
     let Some(mut pv) = ({
         let accounts = world.accounts.lock().expect("accounts");
-        accounts
-            .get(target_acct)
-            .and_then(|a| a.role.as_ref())
-            .map(|role| ScriptPlayerView {
-                name: role.name.clone(),
-                team: Default::default(),
-                world: world_id,
-                x: role.x,
-                y: role.y,
-                stats: role.stats.clone(),
-            })
+        let role = accounts.get(target_acct).and_then(|a| a.role.as_ref());
+        let team = {
+            let teams = world.teams.lock().expect("teams");
+            teams
+                .team_of(target_acct)
+                .map(|t| crate::lua_vm::ScriptTeamView {
+                    id: t.id,
+                    is_leader: t.leader == target_acct,
+                    members: t.people().iter().map(|p| crate::team::fnv1a(p)).collect(),
+                })
+                .unwrap_or_default()
+        };
+        role.map(|role| ScriptPlayerView {
+            name: role.name.clone(),
+            team,
+            world: role.world,
+            x: role.x,
+            y: role.y,
+            stats: role.stats.clone(),
+        })
     }) else {
         return;
     };
@@ -979,24 +1036,68 @@ pub(super) fn run_mission_player_hook(
     let outcome = {
         let _snap_guard = crate::lua_vm::push_world_snapshot(world_snap);
         let root = world.root.lock().expect("root");
-        crate::lua_vm::run_script_with_arg(
+        crate::lua_vm::run_script_in_subworld(
             &root,
             &world.player_tables,
             &world.loaded_worlds,
             script,
             func,
-            arg,
+            world_id,
+            args,
+            effective_pid,
             &mut pv,
         )
     };
     if let Ok(out) = outcome {
-        {
+        if out.leave_team {
+            crate::team::leave_party(world, target_acct);
+        }
+        let (push, left_world) = {
             let mut accounts = world.accounts.lock().expect("accounts");
-            if let Some(role) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
-                role.stats = pv.stats;
-            }
+            let Some(role) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) else {
+                return;
+            };
+            let prev_world = role.world;
+            let prev_fight = role.stats.fight_state;
+            role.world = pv.world;
+            role.x = pv.x;
+            role.y = pv.y;
+            role.stats = pv.stats;
+            let _ = sync_world_transition_fight_state(
+                &world.safe_zones,
+                prev_world,
+                prev_fight,
+                role,
+            );
+            let mut push = String::new();
+            emit_script_outcome_inner(
+                script.to_string(),
+                out.clone(),
+                role,
+                &world.player_tables,
+                &world.quest_guide,
+                &world.item_catalog,
+                &world.next_uid,
+                false,
+                &mut push,
+            );
+            let left_world = if prev_world != role.world {
+                crate::trade::close_for_player_locked(world, &mut accounts, target_acct, "map_change");
+                Some(prev_world)
+            } else {
+                None
+            };
+            (push, left_world)
+        };
+        if !push.is_empty() {
+            push_to_account(world, target_acct, &push);
         }
         apply_mission_and_npc_ops_depth(world, target_acct, &out, now, depth + 1);
+        if let Some(lw) = left_world {
+            if depth + 1 < 3 {
+                trigger_mission_on_leave_world(world, target_acct, lw, now);
+            }
+        }
     }
 }
 
@@ -1012,7 +1113,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
     }
 
     if !outcome.mission_ops.is_empty() {
-        let mut player_hooks: Vec<(i32, String, &'static str, String, u32, i64)> = Vec::new();
+        let mut player_hooks: Vec<(i32, String, &'static str, String, u32, Vec<i64>)> = Vec::new();
         let mut msgs: Vec<(String, String)> = Vec::new();
         let mut close_after_hook: Vec<(i32, u32)> = Vec::new();
         let mut hooks: Vec<(i32, String, &'static str, Option<(i32, u32)>)> = Vec::new();
@@ -1104,8 +1205,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         player_id,
                         group,
                     } => {
-                        let target = resolve_mission_acct(world, *player_id, acct_name);
-                        if !target.is_empty() {
+                        if let Some(target) = resolve_mission_acct(world, *player_id, acct_name) {
                             if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
                                 m.add_member(
                                     crate::mission::ParticipantId::Player(target),
@@ -1121,8 +1221,7 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         player_id,
                         group: _,
                     } => {
-                        let target = resolve_mission_acct(world, *player_id, acct_name);
-                        if !target.is_empty() {
+                        if let Some(target) = resolve_mission_acct(world, *player_id, acct_name) {
                             let removed = mgr
                                 .get_mut(*world_id, *mission_id)
                                 .map(|m| {
@@ -1133,13 +1232,18 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                                 .unwrap_or(false);
                             if removed {
                                 if let Some(script) = mgr.mission_scripts.get(mission_id).cloned() {
+                                    let pid = if *player_id != 0 {
+                                        *player_id
+                                    } else {
+                                        crate::team::fnv1a(&target)
+                                    };
                                     player_hooks.push((
                                         *world_id,
                                         script,
                                         "OnLeave",
                                         target,
-                                        *player_id,
-                                        *player_id as i64,
+                                        pid,
+                                        vec![pid as i64],
                                     ));
                                 }
                             }
@@ -1151,16 +1255,20 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         player_id,
                         group,
                     } => {
-                        let target = resolve_mission_acct(world, *player_id, acct_name);
-                        if !target.is_empty() {
+                        if let Some(target) = resolve_mission_acct(world, *player_id, acct_name) {
                             if let Some(script) = mgr.mission_scripts.get(mission_id).cloned() {
+                                let pid = if *player_id != 0 {
+                                    *player_id
+                                } else {
+                                    crate::team::fnv1a(&target)
+                                };
                                 player_hooks.push((
                                     *world_id,
                                     script,
                                     "JoinMission",
                                     target,
-                                    *player_id,
-                                    *group as i64,
+                                    pid,
+                                    vec![pid as i64, *group as i64],
                                 ));
                             }
                         }
@@ -1198,9 +1306,19 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         player_id,
                         msg,
                     } => {
-                        let target = resolve_mission_acct(world, *player_id, acct_name);
-                        if !target.is_empty() {
+                        if let Some(target) = resolve_mission_acct(world, *player_id, acct_name) {
                             msgs.push((target, format!("msg {msg}\n")));
+                        }
+                    }
+                    crate::lua_vm::MissionOp::SetParam {
+                        world_id,
+                        mission_id,
+                        msd_idx,
+                        param_idx,
+                        val,
+                    } => {
+                        if let Some(m) = mgr.get_mut(*world_id, *mission_id) {
+                            m.set_param(*msd_idx, *param_idx, *val);
                         }
                     }
                 }
@@ -1218,8 +1336,8 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                 world.missions.lock().expect("missions").close(cw, cm);
             }
         }
-        for (wid, script, func, target_acct, pid, arg) in player_hooks {
-            run_mission_player_hook(world, wid, &script, func, &target_acct, pid, arg, now, depth);
+        for (wid, script, func, target_acct, pid, args) in player_hooks {
+            run_mission_player_hook(world, wid, &script, func, &target_acct, pid, &args, now, depth);
         }
     }
 
@@ -1251,6 +1369,21 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                 crate::lua_vm::NpcOp::SetScript { npc_id, script } => {
                     if let Some(n) = npcs.iter_mut().find(|n| n.id == *npc_id) {
                         n.script = script.clone();
+                    }
+                }
+                crate::lua_vm::NpcOp::Hide { world_id, name, frames } => {
+                    for n in npcs.iter_mut() {
+                        if n.world == *world_id && n.name == *name {
+                            if *frames == 0 {
+                                n.state = NpcState::Stand;
+                            } else {
+                                n.state = NpcState::Dead {
+                                    death_tick: now.saturating_sub(46),
+                                    revive_at: now.saturating_add(*frames),
+                                };
+                                n.aggro = None;
+                            }
+                        }
                     }
                 }
                 crate::lua_vm::NpcOp::Add {
@@ -1350,6 +1483,8 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                         next_attack_tick: 0,
                         patrol_target: None,
                         next_patrol_tick: now + 18,
+                        next_ai_tick: 0,
+                        patrol_is_chase: false,
                         status: crate::combat::CombatStatus {
                             poison_interval: 10,
                             ..Default::default()
@@ -3318,6 +3453,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
                     return "fail enter first\n".to_string();
                 };
+                if role.stats.forbid_change_pk {
+                    return "msg Hiện tại không thể thay đổi trạng thái PK!\nfail pk_forbidden\n".to_string();
+                }
                 let cur = role.stats.pk_mode;
                 let next = match arg {
                     Some(m) if m <= 2 => m,
@@ -3683,8 +3821,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             role.dialog = Some(ActiveDialog::AdminCard(dialog));
                             return "dlg_close\nfail admin_card_denied\n".into();
                         }
-                        let (reply, changed) = crate::admin_card::choose(role, world, &name, dialog, idx);
+                        let (reply, changed, global_news) =
+                            crate::admin_card::choose(role, world, &name, dialog, idx);
                         drop(accounts);
+                        if let Some(news) = global_news {
+                            broadcast_global_news(world, &news);
+                        }
                         if changed {
                             save_account_snapshot(world, &name);
                         }
@@ -4063,6 +4205,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
+            // Snapshot cast animation duration BEFORE applying the buff state, matching
+            // `KNpc::DoOrdinSkill` (`0x0809c160`), which computes
+            // `nTotalFrame = m_CastFrame * 100 / (m_CurrentCastSpeed + 100)` before
+            // `KNpc::OnSkill` (`0x0809bdb0`) -> `KSkill::Cast` activates the buff.
+            let cdur = role
+                .stats
+                .attack_interval_ms(&world.player_tables, skill_id)
+                .clamp(220, 1200) as u32;
             let msg = if is_aura {
                 if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
                     role.active_aura = Some((skill_id, lv));
@@ -4082,6 +4232,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             } else {
                 if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
+                if role.stats.move_state == MoveState::Sit {
+                    role.stats.move_state = MoveState::Stand;
                 }
                 if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
                     role.pending_msgs
@@ -4145,15 +4298,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 }
             };
-            let (cx, cy, cworld, cdir, cdur) = (
-                role.x,
-                role.y,
-                role.world,
-                role.dir,
-                role.stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
-                    .clamp(220, 1200) as u32,
-            );
+            let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
             let out = format!(
                 "msg {msg}\n{}ok cast {skill_id}\n",
                 role.stats.stat_line_with_curse(

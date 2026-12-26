@@ -1005,6 +1005,7 @@ pub enum MissionOp {
     MsgAll { world_id: i32, mission_id: u32, msg: String },
     MsgGroup { world_id: i32, mission_id: u32, group: u8, msg: String },
     MsgPlayer { world_id: i32, mission_id: u32, player_id: u32, msg: String },
+    SetParam { world_id: i32, mission_id: u32, msd_idx: usize, param_idx: i32, val: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1022,6 +1023,7 @@ pub enum NpcOp {
     RevivalAll { world_id: i32 },
     SetCurCamp { npc_id: u32, camp: i32 },
     SetScript { npc_id: u32, script: String },
+    Hide { world_id: i32, name: String, frames: u64 },
 }
 
 /// Read-only mission snapshot supplied to Lua callbacks during script execution.
@@ -1033,6 +1035,8 @@ pub struct MissionSnapshot {
     pub strings: HashMap<i32, String>,
     /// `(1-based_msd_idx, player_id_fnv1a, group)`.
     pub members: Vec<(usize, u32, u8)>,
+    /// `1-based_msd_idx -> (param1, param2)` for `GetPMParam` (`0x08148380`).
+    pub member_params: HashMap<usize, (i32, i32)>,
     /// `(timer_id, rest_frames)`.
     pub timers: Vec<(u32, u64)>,
 }
@@ -1313,12 +1317,14 @@ fn register_jx_api(st: &LuaState) {
         ("IsDisabledTeam", cb_is_disabled_team),
         ("DisabledUseHeart", cb_noop_zero),
         ("DisabledStall", cb_noop_zero),
-        ("SetPunish", cb_noop_zero),
+        ("SetPunish", cb_set_punish),
         ("SetLogoutRV", cb_set_logout_rv),
         ("SetPKFlag", cb_noop_zero),
-        ("ForbidChangePK", cb_noop_zero),
+        ("ForbidChangePK", cb_forbid_change_pk),
+        ("SetCreateTeam", cb_set_create_team),
         ("AskClientForNumber", cb_ask_client_for_number),
         ("GetPlayerRev", cb_get_player_rev),
+        ("AddLeadExp", cb_add_lead_exp),
         ("GetItemCountEx", cb_get_item_count_ex),
         ("DelItemEx", cb_del_item_ex),
         ("CalcItemCount", cb_calc_item_count),
@@ -1383,6 +1389,8 @@ fn register_jx_api(st: &LuaState) {
         ("AddNpc", cb_add_npc),
         ("DelNpc", cb_del_npc),
         ("RevivalAllNpc", cb_revival_all_npc),
+        ("HideNpc", cb_hide_npc),
+        ("NpcIdx2PIdx", cb_npc_idx2pidx),
         ("SetNpcCurCamp", cb_set_npc_cur_camp),
         ("SetNpcScript", cb_set_npc_script),
         ("OpenMission", cb_open_mission),
@@ -1398,9 +1406,11 @@ fn register_jx_api(st: &LuaState) {
         ("AddMSPlayer", cb_add_ms_player),
         ("DelMSPlayer", cb_del_ms_player),
         ("GetMSPlayerCount", cb_get_ms_player_count),
+        ("GetMSIdxGroup", cb_get_ms_idx_group),
+        ("GetPMParam", cb_get_pm_param),
+        ("SetPMParam", cb_set_pm_param),
         ("GetNextPlayer", cb_get_next_player),
         ("JoinMission", cb_join_mission),
-        ("GetMSIdxGroup", cb_get_ms_idx_group),
         ("PIdx2MSDIdx", cb_pidx2msdidx),
         ("MSDIdx2PIdx", cb_msdidx2pidx),
         ("Msg2MSAll", cb_msg2ms_all),
@@ -1408,7 +1418,10 @@ fn register_jx_api(st: &LuaState) {
         ("Msg2MSPlayer", cb_msg2ms_player),
         ("SetPropState", cb_noop_zero),
         ("IncludeLib", cb_noop_zero),
+        ("IL", cb_noop_zero),
         ("IncludeForRegionVer", cb_noop_zero),
+        ("ST_GetTransLifeCount", cb_noop_zero),
+        ("Ladder_NewLadder", cb_noop_zero),
         ("GetMasterTaskState", cb_noop_zero),
         ("IsArenaBegin", cb_noop_zero),
         ("BT_LeaveBattle", cb_noop_zero),
@@ -1630,6 +1643,7 @@ pub fn run_script_multi(
             caller,
             other_players,
             reload_script,
+            None,
         )
     })
 }
@@ -1663,8 +1677,69 @@ fn run_loaded_script(
         player,
         HashMap::new(),
         reload_script,
+        None,
     )
     .map(|m| m.caller)
+}
+
+/// Runs a mission callback (`OnLeave`, `JoinMission`, etc.) with Lua global
+/// `SubWorld = mission_world` (matching `KMission::ExecuteScript` at `0x08204240`
+/// / `0x082042f0`), without overwriting `player.world`.
+/// Passing `args` invokes `func_name(args[0], args[1], ...)` so `JoinMission`
+/// receives both `(RoleIndex, camp)` (`0x08146190`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_script_in_subworld(
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    func_name: &str,
+    mission_world: i32,
+    args: &[i64],
+    player_id: u32,
+    player: &mut ScriptPlayerView,
+) -> Result<ScriptOutcome, String> {
+    let call_expr = if args.is_empty() {
+        func_name.to_string()
+    } else {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{func_name}({joined})")
+    };
+    let code = root
+        .read_text(script_vpath)
+        .map_err(|e| format!("read {script_vpath}: {e}"))?;
+    let key = script_cache_key(script_vpath);
+    SCRIPT_VMS.with(|vms| {
+        let mut map = vms.borrow_mut();
+        let existed = map.contains_key(&key);
+        if !existed {
+            let st = LuaState::new()?;
+            register_jx_api(&st);
+            map.insert(key.clone(), st);
+        }
+        let st = map.get(&key).expect("script vm");
+        let reload_script = !existed;
+        run_loaded_script_multi(
+            st,
+            root,
+            tables,
+            loaded_worlds,
+            script_vpath,
+            &code,
+            &call_expr,
+            0,
+            player_id,
+            player,
+            HashMap::new(),
+            reload_script,
+            Some(mission_world),
+        )
+        .map(|m| m.caller)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1681,10 +1756,13 @@ fn run_loaded_script_multi(
     caller: &mut ScriptPlayerView,
     other_players: HashMap<u32, ScriptPlayerView>,
     reload_script: bool,
+    subworld_override: Option<i32>,
 ) -> Result<MultiScriptOutcome, String> {
     let caller_pid = if caller_pid > 0 { caller_pid } else { 1 };
     let player_world = caller.world;
-    let subworld_id = if loaded_worlds.contains_key(&player_world) {
+    let subworld_id = if let Some(sw) = subworld_override {
+        sw
+    } else if loaded_worlds.contains_key(&player_world) {
         player_world
     } else {
         0
@@ -1726,6 +1804,10 @@ fn run_loaded_script_multi(
         // Mirrors `SetPlayerIndex(L, caller_pid)` (`0x08115910`): matches `GetTeamMember(n)`.
         (st.lib.pushinteger)(st.ptr, caller_pid as i64);
         (st.lib.setglobal)(st.ptr, c"PlayerIndex".as_ptr());
+        // SHXT has no chuyển sinh/trùng sinh; `task_addplayerexp.lua` strips the
+        // post-SHXT `metempsychosis/task_head.lua` include that defined this cap.
+        (st.lib.pushinteger)(st.ptr, 0);
+        (st.lib.setglobal)(st.ptr, c"NTRANSLIFE_MAX".as_ptr());
     }
 
     let exec_res = if reload_script {

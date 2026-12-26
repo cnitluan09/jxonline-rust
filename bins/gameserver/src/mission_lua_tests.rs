@@ -123,3 +123,99 @@ end
         MissionOp::Join { world_id: 464, mission_id: 22, player_id: _, group: 1 }
     )));
 }
+
+#[test]
+fn join_mission_passes_two_args_and_sets_subworld_without_overwriting_player_world() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_mission_hook_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script_path = dir.join("mission_match.lua");
+    std::fs::write(
+        &script_path,
+        r#"
+function JoinMission(RoleIndex, camp)
+    if (camp ~= 1) then return end
+    SetTask(9020, RoleIndex)
+    SetTask(9021, camp)
+    SetTask(9022, SubWorld)
+    local w = GetWorldPos()
+    SetTask(9023, w)
+    NewWorld(464, 1500, 3200)
+end
+
+function OnLeave(RoleIndex)
+    SetTask(9030, RoleIndex)
+    SetTask(9031, SubWorld)
+    Msg2Player("left_mission")
+    LeaveTeam()
+end
+"#,
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).expect("open temp DataRoot");
+    let tables = PlayerTables::load(&root);
+    let mut loaded = HashMap::new();
+    loaded.insert(1, (0, 0));
+    loaded.insert(464, (0, 0));
+
+    let mut player = ScriptPlayerView {
+        name: "HookTester".into(),
+        team: ScriptTeamView {
+            id: 1,
+            is_leader: true,
+            members: vec![777],
+        },
+        world: 1,
+        x: 100,
+        y: 200,
+        stats: CharacterStats::new_wood(&tables),
+    };
+
+    let _guard = push_world_snapshot(LuaWorldSnapshot::default());
+    let join_out = crate::lua_vm::run_script_in_subworld(
+        &root,
+        &tables,
+        &loaded,
+        "mission_match.lua",
+        "JoinMission",
+        464,
+        &[777, 1],
+        777,
+        &mut player,
+    )
+    .expect("run JoinMission");
+
+    assert_eq!(player.stats.tasks.get(&9020).copied(), Some(777), "RoleIndex arg");
+    assert_eq!(player.stats.tasks.get(&9021).copied(), Some(1), "camp arg");
+    assert_eq!(player.stats.tasks.get(&9022).copied(), Some(464), "SubWorld global");
+    assert_eq!(player.stats.tasks.get(&9023).copied(), Some(1), "player.world not overwritten");
+    assert_eq!(join_out.warped, Some((464, 1500 * 32, 3200 * 32)), "JoinMission NewWorld sets warped");
+    assert_eq!(player.world, 464, "JoinMission NewWorld updated player.world");
+
+    let leave_out = crate::lua_vm::run_script_in_subworld(
+        &root,
+        &tables,
+        &loaded,
+        "mission_match.lua",
+        "OnLeave",
+        464,
+        &[777],
+        777,
+        &mut player,
+    )
+    .expect("run OnLeave");
+
+    assert_eq!(player.stats.tasks.get(&9030).copied(), Some(777), "OnLeave RoleIndex arg");
+    assert_eq!(player.stats.tasks.get(&9031).copied(), Some(464), "OnLeave SubWorld global");
+    assert!(leave_out.messages.iter().any(|m| m.contains("left_mission")), "OnLeave message");
+    assert!(leave_out.leave_team, "OnLeave LeaveTeam flag");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

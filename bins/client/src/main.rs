@@ -8,6 +8,7 @@ mod audio;
 mod bag_layout;
 mod bitmap_font;
 mod char_ui;
+mod chat_emotes;
 mod chat_ui;
 mod nearby_ui;
 mod cursor;
@@ -15,6 +16,7 @@ mod dialog_ui;
 mod esc_menu;
 mod team_ui;
 mod files;
+mod hotkeys;
 mod hud_ui;
 mod inv_ui;
 mod item_face;
@@ -166,7 +168,7 @@ pub(crate) struct Player {
     pub(crate) talk_target: Option<u32>,
     pub(crate) pickup_target: Option<u32>,
     pub(crate) obj_target: Option<u32>,
-    attack_cd: f32,
+    pub(crate) attack_cd: f32,
     skill_cds: HashMap<u16, f32>,
     attack_anim_t: f32,
     attack_anim_dur: f32,
@@ -404,8 +406,9 @@ pub(crate) struct RemotePlayers {
     pub(crate) dead: std::collections::HashSet<u32>,
     pending_moves: Vec<(u32, Vec2, String, i32, usize)>,
     pending_jumps: Vec<(u32, JumpMotion, usize)>,
-    /// The last field is true when the server sends the missiles of the cast (`srv`).
-    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2, bool)>,
+    /// `(caster_id, act, dir, skill_id, dur, src, dst, srv, explicit_lv)`.
+    /// `srv` is true when the server sends the missiles of the cast.
+    pending_casts: Vec<(u32, String, usize, u16, f32, Vec2, Vec2, bool, Option<i32>)>,
     pub(crate) missile_ops: Vec<server_missile::MissileOp>,
     pending_mhit: Vec<(u16, Vec2)>,
     pending_leaves: Vec<u32>,
@@ -1378,6 +1381,7 @@ fn network(
                 Vec2::new(sx, sy),
                 Vec2::new(tx, ty),
                 parts.get(10) == Some(&"srv"),
+                None,
             ));
             continue;
         }
@@ -1388,6 +1392,8 @@ fn network(
             let sy = parts[5].parse::<i32>().unwrap_or(0) as f32;
             let tx = parts[6].parse::<i32>().unwrap_or(0) as f32;
             let ty = parts[7].parse::<i32>().unwrap_or(0) as f32;
+            let skill_lv = parts.get(8).and_then(|v| v.parse::<i32>().ok()).map(|lv| lv.max(1));
+            let srv = parts.get(8) == Some(&"srv") || parts.get(9) == Some(&"srv");
             if skill_id > 0 {
                 // `id = 0` skips player animation while reusing `spawn_skill_visuals` identically.
                 remote_players.pending_casts.push((
@@ -1398,7 +1404,8 @@ fn network(
                     0.4,
                     Vec2::new(sx, sy),
                     Vec2::new(tx, ty),
-                    false,
+                    srv,
+                    skill_lv,
                 ));
             }
             continue;
@@ -2433,9 +2440,6 @@ fn audio_hotkeys(
         return;
     }
     let allow_keys = !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard();
-    if allow_keys && keys.just_pressed(KeyCode::KeyM) {
-        audio.toggle_mute();
-    }
     if allow_keys && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
         audio.adjust_volume(-0.1);
     }
@@ -2585,7 +2589,7 @@ fn can_continue_hold_walk(
 
 /// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; Right-click/Space leaps with Khinh Công; `R` toggles run/walk; `1/2/3` selects skills.
 fn walk(
-    keys: Res<ButtonInput<KeyCode>>,
+    hotkeys: hotkeys::Hotkeys,
     mouse: Res<ButtonInput<MouseButton>>,
     win: Query<&Window>,
     time: Res<Time>,
@@ -2613,6 +2617,7 @@ fn walk(
         f.hold_walking = false;
         return;
     }
+    let keys = &hotkeys.keys;
     if ui_pointer.pointer_over_ui && mouse.just_pressed(MouseButton::Left) {
         f.mouse_armed = false;
         f.hold_walking = false;
@@ -2661,7 +2666,7 @@ fn walk(
 
     let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard();
 
-    if (allow_keys && keys.just_pressed(KeyCode::KeyR)) || std::mem::take(&mut actions.toggle_run) {
+    if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
             p.running = false;
         } else if stats.fight_state == 0 || (stats.sp > 0 && stats.sp_smooth >= 1.0) {
@@ -2679,7 +2684,7 @@ fn walk(
 
     if !nav.dialog.open
         && p.jump.is_none()
-        && ((allow_keys && keys.just_pressed(KeyCode::KeyV)) || std::mem::take(&mut actions.toggle_sit))
+        && ((allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleSit)) || std::mem::take(&mut actions.toggle_sit))
     {
         if p.sitting {
             p.sitting = false;
@@ -2986,7 +2991,7 @@ fn walk(
                                 peak_height,
                             });
                             if is_blink {
-                                actions.pending_missiles.push((710, start, end));
+                                actions.pending_missiles.push((710, None, start, end));
                                 let _ = net.tx.send(format!(
                                     "jump {} {} 710",
                                     target_scene.x as i32, target_scene.y as i32
@@ -3037,7 +3042,7 @@ fn walk(
                     if sid == 713 {
                         p.stealth_t = 15.0;
                     }
-                    let (cd_s, is_ring_attack) = nav
+                    let (cd_s, is_ring_attack, is_aura, is_phys) = nav
                         .catalog
                         .0
                         .get(&sid)
@@ -3045,19 +3050,15 @@ fn walk(
                             (
                                 m.cooldown_secs(stats.horse),
                                 (m.missles_form == 3 && m.target_enemy) || m.is_trap(),
+                                m.is_aura,
+                                m.is_physical,
                             )
                         })
-                        .unwrap_or((0.0, false));
+                        .unwrap_or((0.0, false, false, false));
                     if cd_s > 0.0 {
                         p.skill_cds.insert(sid, cd_s);
                     }
-                    if is_ring_attack {
-                        let is_phys = nav
-                            .catalog
-                            .0
-                            .get(&sid)
-                            .map(|m| m.is_physical)
-                            .unwrap_or(false);
+                    if is_ring_attack || !is_aura {
                         p.attack_cd = stats.attack_cycle_secs(is_phys);
                         p.sitting = false;
                         p.target = None;
@@ -3068,7 +3069,8 @@ fn walk(
                         p.talk_target = None;
                         p.obj_target = None;
                         p.moving = false;
-                    } else {
+                    }
+                    if !is_ring_attack {
                         actions.pending_buffs.push(sid);
                     }
                     let _ = net.tx.send(format!("cast {sid}"));
@@ -4858,17 +4860,9 @@ fn apply_overhead_toggle_keys(
     if typing || blocked {
         return (false, false);
     }
-    let mods = keys.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::AltLeft,
-        KeyCode::AltRight,
-    ]);
-    if mods {
-        return (false, false);
-    }
-    let toggled_name = keys.just_pressed(KeyCode::KeyN);
-    let toggled_life = keys.just_pressed(KeyCode::KeyL);
+    let set = options.shortcut_set;
+    let toggled_name = hotkeys::is_action_pressed(keys, set, hotkeys::HotkeyAction::TogglePlayerName);
+    let toggled_life = hotkeys::is_action_pressed(keys, set, hotkeys::HotkeyAction::TogglePlayerLife);
     if toggled_name {
         options.show_player_name = !options.show_player_name;
     }
@@ -4892,18 +4886,19 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
     if tn || tl {
         p.options.save();
     }
+    let (name_key, life_key) = hotkeys::overhead_key_labels(p.options.shortcut_set);
     if tn {
         p.chat.push_sys(if p.options.show_player_name {
-            "Đã bật hiển thị tên người chơi (N)."
+            format!("Đã bật hiển thị tên người chơi ({name_key}).")
         } else {
-            "Đã tắt hiển thị tên người chơi (N)."
+            format!("Đã tắt hiển thị tên người chơi ({name_key}).")
         });
     }
     if tl {
         p.chat.push_sys(if p.options.show_player_life {
-            "Đã bật hiển thị thanh máu người chơi (L)."
+            format!("Đã bật hiển thị thanh máu người chơi ({life_key}).")
         } else {
-            "Đã tắt hiển thị thanh máu người chơi (L)."
+            format!("Đã tắt hiển thị thanh máu người chơi ({life_key}).")
         });
     }
 }
@@ -5187,7 +5182,7 @@ fn shot(
     }
 }
 
-fn fnv1a_acct(acct: &str) -> u32 {
+pub(crate) fn fnv1a_acct(acct: &str) -> u32 {
     let mut hash: u32 = 2166136261;
     for b in acct.trim().to_ascii_lowercase().as_bytes() {
         hash ^= *b as u32;
@@ -5263,7 +5258,7 @@ fn sync_remote_players(
     }
     let casts = std::mem::take(&mut remote.pending_casts);
     let my_id = fnv1a_acct(&f.account);
-    for (id, act_str, dir, skill_id, dur, src, dst, srv) in casts {
+    for (id, act_str, dir, skill_id, dur, src, dst, srv, explicit_lv) in casts {
         let meta_opt = catalog.0.get(&skill_id);
         if id == my_id {
             if let Ok(mut p) = player_q.single_mut() {
@@ -5349,7 +5344,7 @@ fn sync_remote_players(
             if srv {
                 actions.pending_cast_effects.push((skill_id, src, dst));
             } else {
-                actions.pending_missiles.push((skill_id, src, dst));
+                actions.pending_missiles.push((skill_id, explicit_lv, src, dst));
             }
         }
     }
@@ -5863,28 +5858,39 @@ mod tests {
     }
 
     #[test]
-    fn n_and_l_toggle_overhead_name_and_life_unless_typing_or_blocked() {
+    fn overhead_name_and_life_toggle_per_shortcut_set_unless_typing_or_blocked() {
         let mut opts = options::Options::default();
+        assert_eq!(opts.shortcut_set, options::ShortcutSet::Default);
         let mut keys = ButtonInput::<KeyCode>::default();
 
-        keys.press(KeyCode::KeyN);
+        // Default mode uses F7/F8.
+        keys.press(KeyCode::F7);
         assert_eq!(apply_overhead_toggle_keys(&keys, true, false, &mut opts), (false, false));
         assert!(opts.show_player_name);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, true, &mut opts), (false, false));
         assert!(opts.show_player_name);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (true, false));
         assert!(!opts.show_player_name);
-        keys.clear_just_pressed(KeyCode::KeyN);
+        keys.clear_just_pressed(KeyCode::F7);
 
-        keys.press(KeyCode::KeyL);
+        keys.press(KeyCode::F8);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, true));
         assert!(!opts.show_player_life);
-        keys.clear_just_pressed(KeyCode::KeyL);
+        keys.clear_just_pressed(KeyCode::F8);
 
         keys.press(KeyCode::ControlLeft);
-        keys.press(KeyCode::KeyN);
+        keys.press(KeyCode::F7);
         assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, false));
         assert!(!opts.show_player_name);
+
+        // Mix mode uses L/B.
+        let mut keys_mix = ButtonInput::<KeyCode>::default();
+        opts.shortcut_set = options::ShortcutSet::Mix;
+        keys_mix.press(KeyCode::KeyL);
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (true, false));
+        keys_mix.clear_just_pressed(KeyCode::KeyL);
+        keys_mix.press(KeyCode::KeyB);
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (false, true));
     }
 
     #[test]
