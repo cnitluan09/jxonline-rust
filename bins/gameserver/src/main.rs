@@ -14,6 +14,8 @@ mod fengling_ferry_data_tests;
 #[cfg(test)]
 mod gaibang_data_tests;
 #[cfg(test)]
+mod huanghe_yaowang_map_tests;
+#[cfg(test)]
 mod jail_tests;
 #[cfg(test)]
 mod killer_cot_data_tests;
