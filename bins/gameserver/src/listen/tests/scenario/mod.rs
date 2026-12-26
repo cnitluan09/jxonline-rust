@@ -536,6 +536,105 @@ fn scenario_boss_gold_ai_movement_586() {
         "",
     );
 
+    // Long-range combat check (450px — Thiên Ngoại Lưu Tinh range) on Boss 562:
+    // `Skill1=368` (melee) while `Skill3/4=365` (Lua `skill_attackradius` = 480).
+    // `m_AiParam[10]` uses max radius across all 4 slots so the boss stays in combat
+    // (casts ranged skill 365 and closes distance on melee skill rolls) instead of roaming.
+    {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let role = accounts.get_mut(&p).unwrap().role.as_mut().unwrap();
+        role.x = 51_200;
+        role.y = 102_400;
+        role.stats.life = 100_000;
+        role.stats.fight_state = 1;
+    }
+    let mut boss_ranged = crate::combat::build_npc_from_template(
+        &root,
+        &npc_templates,
+        900_002,
+        53,
+        562,
+        95,
+        51_650,
+        102_400,
+        "Đạo Thanh Chân Nhân".into(),
+        1,
+    )
+    .expect("template 562 Đạo Thanh Chân Nhân");
+    boss_ranged.spawn_x = 51_650;
+    boss_ranged.spawn_y = 102_400;
+    boss_ranged.aggro = Some(p.clone());
+    boss_ranged.next_ai_tick = 0;
+    boss_ranged.next_attack_tick = 0;
+    boss_ranged.patrol_target = None;
+    boss_ranged.state = crate::combat::NpcState::Stand;
+    let mut ranged_npcs = vec![boss_ranged];
+    let mut ranged_projs = Vec::new();
+    let mut min_dist = crate::combat::scene_dist(ranged_npcs[0].x, ranged_npcs[0].y, 51_200, 102_400);
+    let mut saw_ncast = false;
+    for t in 1..=60u64 {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        crate::combat::tick_npc_projectiles(
+            t,
+            &mut ranged_projs,
+            &mut accounts,
+            &mut ranged_npcs,
+            &sc.world.player_tables,
+            &mut ground,
+            &next_uid,
+            &leaders,
+        );
+        crate::combat::tick_npcs_with_skills(
+            t,
+            Some(&root),
+            &mut ranged_projs,
+            &mut accounts,
+            &mut ranged_npcs,
+            &gold,
+            &sc.world.player_tables,
+            &mut ground,
+            &next_uid,
+            &obs,
+            &safe,
+            &leaders,
+        );
+        if let Some(role) = accounts.get_mut(&p).and_then(|a| a.role.as_mut()) {
+            if role.pending_events.iter().any(|e| e.starts_with("ncast ")) {
+                saw_ncast = true;
+            }
+            role.pending_events.clear();
+        }
+        drop(accounts);
+        let d = crate::combat::scene_dist(ranged_npcs[0].x, ranged_npcs[0].y, 51_200, 102_400);
+        min_dist = min_dist.min(d);
+    }
+    let hp_ranged_after = sc
+        .world
+        .accounts
+        .lock()
+        .unwrap()
+        .get(&p)
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .life;
+    report.record(
+        "Boss 562 ở 450px áp sát khi roll skill cận chiến",
+        "min_dist < 400.0",
+        format!("min_dist={min_dist:.1}"),
+        min_dist < 400.0,
+        "",
+    );
+    report.record(
+        "Boss 562 ở 450px tung skill tầm xa và gây sát thương",
+        "saw_ncast && hp < 100000",
+        format!("saw_ncast={saw_ncast}, hp={hp_ranged_after}"),
+        saw_ncast && hp_ranged_after < 100_000,
+        "",
+    );
+
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
