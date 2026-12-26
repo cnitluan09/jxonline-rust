@@ -43,11 +43,26 @@ struct BioSortEntry {
     is_line: bool,
     is_anim: bool,
     x0: i32,
+    y0: i32,
     x1: i32,
+    y1: i32,
     op1: (i32, i32),
     op2: (i32, i32),
     base_foot: f32,
     cur_foot: f32,
+}
+
+#[derive(Clone, Copy)]
+struct SortCandidate {
+    entity: Option<Entity>,
+    is_line: bool,
+    op1: (i32, i32),
+    op2: (i32, i32),
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    base_foot: f32,
 }
 
 impl MapView {
@@ -744,7 +759,9 @@ fn spawn_prepared(
                 is_line: bio.is_line,
                 is_anim,
                 x0: draw_x,
+                y0: draw_y,
                 x1: draw_x + f.width as i32,
+                y1: draw_y + f.height as i32,
                 op1: bio.op1,
                 op2: bio.op2,
                 base_foot: bio.foot,
@@ -758,16 +775,17 @@ fn spawn_prepared(
     resolve_region_line_depths(commands, view, k);
 }
 
-/// Adjust a line/wall BuildinObj's 1D sort Y so overlapping point props in front of
-/// the line segment (`op1 -> op2`) are never clipped behind it (e.g. Ba Lang Huyen
-/// grocery props vs `house067_2\3.spr`).
+/// Adjust a line/wall BuildinObj's 1D sort Y so overlapping point props and smaller
+/// line-sorted props/walls in front of the line segment (`op1 -> op2`) are never
+/// clipped behind it (e.g. Ba Lang Huyen grocery props vs `house067_2\3.spr`, and
+/// Yamen gate stone lion `石狮大右.spr` vs `house092\psd(fz)\a.spr`).
 fn resolve_line_foot(
+    self_entity: Option<Entity>,
     line_op1: (i32, i32),
     line_op2: (i32, i32),
-    line_x0: i32,
-    line_x1: i32,
+    line_bbox: (i32, i32, i32, i32),
     base_foot: f32,
-    points: &[((i32, i32), i32, i32, f32)],
+    candidates: &[SortCandidate],
 ) -> f32 {
     let (a, b) = if line_op1.0 <= line_op2.0 {
         (line_op1, line_op2)
@@ -781,33 +799,97 @@ fn resolve_line_foot(
     let ay = a.1 as f64 * 0.5;
     let by = b.1 as f64 * 0.5;
     let dy = by - ay;
+    let y_span_l = dy.abs();
     let min_y = ay.min(by) as f32;
     let max_y = ay.max(by) as f32;
+    let (lx0, ly0, lx1, ly1) = line_bbox;
 
-    let mut upper_cap: Option<f32> = None; // must draw behind these front points
-    let mut lower_floor: Option<f32> = None; // must draw in front of these back points
+    let mut upper_cap: Option<f32> = None; // must draw behind these front objects
+    let mut lower_floor: Option<f32> = None; // must draw in front of these back objects
+    let mut front_limit: Option<f32> = None; // never raise above any overlapping front object
 
-    for &(p_op1, p_x0, p_x1, p_foot) in points {
-        if p_x1 <= line_x0 || p_x0 >= line_x1 {
+    for c in candidates {
+        if self_entity.is_some() && c.entity == self_entity {
             continue;
         }
-        let px = p_op1.0 as f64;
-        let py = p_op1.1 as f64 * 0.5;
-        let cross = dx * (py - ay) - dy * (px - a.0 as f64);
-        if cross > 0.0 && base_foot >= p_foot {
-            let want = (p_foot - 0.1).max(min_y);
-            upper_cap = Some(upper_cap.map_or(want, |u| u.min(want)));
-        } else if cross < 0.0 && base_foot <= p_foot {
-            let want = (p_foot + 0.1).min(max_y);
-            lower_floor = Some(lower_floor.map_or(want, |l| l.max(want)));
+        if c.x1 <= lx0 || c.x0 >= lx1 || c.y1 <= ly0 || c.y0 >= ly1 {
+            continue;
+        }
+        if !c.is_line {
+            let px = c.op1.0 as f64;
+            let py = c.op1.1 as f64 * 0.5;
+            let cross = dx * (py - ay) - dy * (px - a.0 as f64);
+            if cross > 0.0 {
+                front_limit = Some(front_limit.map_or(c.base_foot - 0.1, |fl| fl.min(c.base_foot - 0.1)));
+                if base_foot >= c.base_foot {
+                    let want = (c.base_foot - 0.1).max(min_y);
+                    upper_cap = Some(upper_cap.map_or(want, |u| u.min(want)));
+                }
+            } else if cross < 0.0 && base_foot <= c.base_foot {
+                let want = (c.base_foot + 0.1).min(max_y);
+                lower_floor = Some(lower_floor.map_or(want, |l| l.max(want)));
+            }
+        } else {
+            let (p, q) = if c.op1.0 <= c.op2.0 {
+                (c.op1, c.op2)
+            } else {
+                (c.op2, c.op1)
+            };
+            let odx = (q.0 - p.0) as f64;
+            let py = p.1 as f64 * 0.5;
+            let qy = q.1 as f64 * 0.5;
+            let y_span_o = (qy - py).abs();
+            // Only adjust the larger-span wall against a smaller line object.
+            if y_span_l < y_span_o || (y_span_l == y_span_o && dx <= odx) {
+                continue;
+            }
+            // Skip connected wall joints sharing an endpoint.
+            if [(a, p), (a, q), (b, p), (b, q)]
+                .iter()
+                .any(|&(u, v)| (u.0 - v.0).abs() <= 8 && (u.1 - v.1).abs() <= 8)
+            {
+                continue;
+            }
+            // Require meaningful X overlap to ignore 1px seam touches.
+            if lx1.min(c.x1) - lx0.max(c.x0) < 4 {
+                continue;
+            }
+            let ov0 = a.0.max(p.0);
+            let ov1 = b.0.min(q.0);
+            let diff = if ov0 <= ov1 && odx >= 1.0 {
+                let xm = (ov0 + ov1) as f64 * 0.5;
+                let yl = ay + dy * (xm - a.0 as f64) / dx;
+                let yo = py + (qy - py) * (xm - p.0 as f64) / odx;
+                yo - yl
+            } else {
+                let mx = (p.0 + q.0) as f64 * 0.5;
+                if mx < a.0 as f64 - 32.0 || mx > b.0 as f64 + 32.0 {
+                    continue;
+                }
+                let yl = ay + dy * (mx - a.0 as f64) / dx;
+                c.base_foot as f64 - yl
+            };
+            if diff > 1.0 {
+                front_limit = Some(front_limit.map_or(c.base_foot - 0.1, |fl| fl.min(c.base_foot - 0.1)));
+                if base_foot >= c.base_foot {
+                    let want = (c.base_foot - 0.1).max(min_y);
+                    upper_cap = Some(upper_cap.map_or(want, |u| u.min(want)));
+                }
+            } else if diff < -1.0 && base_foot <= c.base_foot {
+                let want = (c.base_foot + 0.1).min(max_y);
+                lower_floor = Some(lower_floor.map_or(want, |l| l.max(want)));
+            }
         }
     }
 
-    // Prefer keeping front props unclipped when both sides conflict.
+    // Prefer keeping front objects unclipped when both sides conflict.
     if let Some(u) = upper_cap {
         u
     } else if let Some(l) = lower_floor {
-        l
+        match front_limit {
+            Some(fl) => l.min(fl).max(base_foot),
+            None => l,
+        }
     } else {
         base_foot
     }
@@ -824,16 +906,24 @@ fn resolve_region_line_depths(commands: &mut Commands, view: &mut MapView, cente
         }
     }
     for rk in keys {
-        // Gather point props from `rk`'s own 3×3 neighborhood so updating `rk`
-        // triggered by a far neighbor never drops props on `rk`'s opposite edge.
-        let mut points = Vec::new();
+        // Gather both point and line BuildinObjs from `rk`'s own 3×3 neighborhood so updating
+        // `rk` triggered by a far neighbor never drops objects on `rk`'s opposite edge.
+        let mut candidates = Vec::new();
         for dy in -1..=1 {
             for dx in -1..=1 {
                 if let Some(entries) = view.region_bios.get(&(rk.0 + dx, rk.1 + dy)) {
                     for b in entries {
-                        if !b.is_line {
-                            points.push((b.op1, b.x0, b.x1, b.base_foot));
-                        }
+                        candidates.push(SortCandidate {
+                            entity: Some(b.entity),
+                            is_line: b.is_line,
+                            op1: b.op1,
+                            op2: b.op2,
+                            x0: b.x0,
+                            y0: b.y0,
+                            x1: b.x1,
+                            y1: b.y1,
+                            base_foot: b.base_foot,
+                        });
                     }
                 }
             }
@@ -845,7 +935,14 @@ fn resolve_region_line_depths(commands: &mut Commands, view: &mut MapView, cente
             if !b.is_line || b.is_anim {
                 continue;
             }
-            let want = resolve_line_foot(b.op1, b.op2, b.x0, b.x1, b.base_foot, &points);
+            let want = resolve_line_foot(
+                Some(b.entity),
+                b.op1,
+                b.op2,
+                (b.x0, b.y0, b.x1, b.y1),
+                b.base_foot,
+                &candidates,
+            );
             if (want - b.cur_foot).abs() > 0.01 {
                 b.cur_foot = want;
                 commands.entity(b.entity).insert(Transform::from_xyz(
@@ -997,15 +1094,26 @@ mod animation_tests {
     #[test]
     fn line_wall_depth_sorts_behind_overlapping_front_prop() {
         // Exact Ba Lang Huyen grocery coordinates:
-        // house067_2\3.spr f=2: op1=(51127, 101254) -> op2=(51340, 101458), x=[51127..51340], base_foot=50678.0
-        // 桶.spr f=5: op1=(51083, 101328), x=[51083..51189], foot=50664.0 (strictly in front of line)
+        // house067_2\3.spr f=2: op1=(51127, 101254) -> op2=(51340, 101458), bbox=(51127, 50364, 51340, 50730), base_foot=50678.0
+        // 桶.spr f=5: op1=(51083, 101328), bbox=(51083, 50567, 51189, 50665), foot=50664.0 (strictly in front of line)
+        let barrel = SortCandidate {
+            entity: None,
+            is_line: false,
+            op1: (51083, 101328),
+            op2: (0, 0),
+            x0: 51083,
+            y0: 50567,
+            x1: 51189,
+            y1: 50665,
+            base_foot: 50664.0,
+        };
         let line_foot = resolve_line_foot(
+            None,
             (51127, 101254),
             (51340, 101458),
-            51127,
-            51340,
+            (51127, 50364, 51340, 50730),
             50678.0,
-            &[((51083, 101328), 51083, 51189, 50664.0)],
+            &[barrel],
         );
         assert!(
             line_foot < 50664.0 && line_foot >= 50627.0,
@@ -1013,15 +1121,129 @@ mod animation_tests {
         );
 
         // Non-overlapping prop must not move the wall.
+        let too1005 = SortCandidate {
+            entity: None,
+            is_line: false,
+            op1: (51078, 101321),
+            op2: (0, 0),
+            x0: 51078,
+            y0: 50636,
+            x1: 51112,
+            y1: 50661,
+            base_foot: 50660.5,
+        };
         let unchanged = resolve_line_foot(
+            None,
             (51127, 101254),
             (51340, 101458),
-            51127,
-            51340,
+            (51127, 50364, 51340, 50730),
             50678.0,
-            &[((51078, 101321), 51078, 51112, 50660.5)],
+            &[too1005],
         );
         assert_eq!(unchanged, 50678.0);
+    }
+
+    #[test]
+    fn line_wall_depth_sorts_against_overlapping_line_props_yamen_gate() {
+        let mk_line = |op1: (i32, i32), op2: (i32, i32), bbox: (i32, i32, i32, i32), base_foot: f32| {
+            SortCandidate {
+                entity: None,
+                is_line: true,
+                op1,
+                op2,
+                x0: bbox.0,
+                y0: bbox.1,
+                x1: bbox.2,
+                y1: bbox.3,
+                base_foot,
+            }
+        };
+        let mk_point = |op1: (i32, i32), bbox: (i32, i32, i32, i32), base_foot: f32| {
+            SortCandidate {
+                entity: None,
+                is_line: false,
+                op1,
+                op2: (0, 0),
+                x0: bbox.0,
+                y0: bbox.1,
+                x1: bbox.2,
+                y1: bbox.3,
+                base_foot,
+            }
+        };
+
+        // 1. Ba Lang Huyen Yamen gate left wing (`house092\a.spr` f=4) vs stone lion (`石狮大右.spr` f=0,1).
+        let left_wing = mk_line((52175, 101369), (52453, 101625), (52175, 50463, 52453, 50813), 50748.5);
+        let lion_f0 = mk_line((52146, 101395), (52185, 101433), (52146, 50614, 52185, 50717), 50707.0);
+        let lion_f1 = mk_line((52185, 101433), (52233, 101385), (52185, 50614, 52233, 50717), 50704.5);
+
+        let left_foot = resolve_line_foot(
+            None,
+            left_wing.op1,
+            left_wing.op2,
+            (left_wing.x0, left_wing.y0, left_wing.x1, left_wing.y1),
+            left_wing.base_foot,
+            &[lion_f0, lion_f1],
+        );
+        assert!(
+            left_foot < 50704.5 && left_foot >= 50684.5,
+            "expected left wing behind stone lion in [50684.5, 50704.5), got {left_foot}"
+        );
+        // Smaller stone lion segments must not be pushed around by the larger wall.
+        assert_eq!(
+            resolve_line_foot(None, lion_f0.op1, lion_f0.op2, (lion_f0.x0, lion_f0.y0, lion_f0.x1, lion_f0.y1), lion_f0.base_foot, &[left_wing]),
+            lion_f0.base_foot
+        );
+        assert_eq!(
+            resolve_line_foot(None, lion_f1.op1, lion_f1.op2, (lion_f1.x0, lion_f1.y0, lion_f1.x1, lion_f1.y1), lion_f1.base_foot, &[left_wing]),
+            lion_f1.base_foot
+        );
+
+        // 2. Right wing (`house092\a.spr` f=5) vs back white wall (`白墙\135.spr` f=2) and front tree.
+        let right_wing = mk_line((52453, 101625), (52739, 101365), (52453, 50463, 52739, 50813), 50747.5);
+        let back_wall = mk_line((52452, 101562), (52493, 101603), (52452, 50668, 52493, 50802), 50791.2);
+        let front_tree = mk_point((52568, 101595), (52498, 50615, 52652, 50807), 50797.5);
+        let right_foot = resolve_line_foot(
+            None,
+            right_wing.op1,
+            right_wing.op2,
+            (right_wing.x0, right_wing.y0, right_wing.x1, right_wing.y1),
+            right_wing.base_foot,
+            &[back_wall, front_tree],
+        );
+        assert!(
+            right_foot > 50791.2 && right_foot < 50797.5,
+            "expected right wing in (50791.2, 50797.5), got {right_foot}"
+        );
+
+        // 3. Raising a wall for a back object must be clamped by `front_limit` so it never clips a front object.
+        let front_close = mk_point((52568, 101540), (52498, 50615, 52652, 50807), 50770.0);
+        let clamped_foot = resolve_line_foot(
+            None,
+            right_wing.op1,
+            right_wing.op2,
+            (right_wing.x0, right_wing.y0, right_wing.x1, right_wing.y1),
+            right_wing.base_foot,
+            &[back_wall, front_close],
+        );
+        assert!(
+            clamped_foot < front_close.base_foot && clamped_foot >= right_wing.base_foot,
+            "expected clamped foot in [{}, {}), got {clamped_foot}",
+            right_wing.base_foot,
+            front_close.base_foot
+        );
+
+        // 4. Connected wall joints sharing an endpoint (<= 8 scene units) stay unchanged.
+        let joint_seg = mk_line((52175, 101369), (52100, 101420), (52100, 50500, 52175, 50720), 50697.25);
+        let unchanged_joint = resolve_line_foot(
+            None,
+            left_wing.op1,
+            left_wing.op2,
+            (left_wing.x0, left_wing.y0, left_wing.x1, left_wing.y1),
+            left_wing.base_foot,
+            &[joint_seg],
+        );
+        assert_eq!(unchanged_joint, left_wing.base_foot);
     }
 }
 

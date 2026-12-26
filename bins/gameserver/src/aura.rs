@@ -826,6 +826,8 @@ pub(crate) mod tests {
             next_attack_tick: 0,
             patrol_target: None,
             next_patrol_tick: 100,
+            next_ai_tick: 0,
+            patrol_is_chase: false,
             status: crate::combat::CombatStatus::default(),
             death_calc_exp: Default::default(),
             cur_camp: None,

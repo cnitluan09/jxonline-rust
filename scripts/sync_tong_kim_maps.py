@@ -301,20 +301,24 @@ def sync(
     if not check_only:
         s_357_wor = find_case_insensitive(data_root, f"server/maps/{PINGYUAN_DUEL_REL}.wor")
         c_357_wor = find_case_insensitive(data_root, f"client/maps/{PINGYUAN_DUEL_REL}.wor")
-        if s_357_wor.is_file() and c_357_wor.is_file():
-            try:
-                parse_wor_rect(c_357_wor.read_bytes())
-            except SyncError:
+        if s_357_wor.is_file():
+            if not c_357_wor.is_file():
                 parse_wor_rect(s_357_wor.read_bytes())
+                c_357_wor.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(s_357_wor, c_357_wor)
+            else:
+                try:
+                    parse_wor_rect(c_357_wor.read_bytes())
+                except SyncError:
+                    parse_wor_rect(s_357_wor.read_bytes())
+                    shutil.copy2(s_357_wor, c_357_wor)
 
         dst_357_c = find_case_insensitive(data_root, f"client/maps/{PINGYUAN_DUEL_REL}")
-        if not list_region_files(dst_357_c, "_region_c.dat"):
-            if client_dir is not None:
-                src_357_c = find_case_insensitive(client_dir, f"maps/{PINGYUAN_DUEL_REL}")
-                copied_c += copy_missing_regions(src_357_c, dst_357_c, "_region_c.dat")
-            elif client_pak_dir is not None:
-                copied_c += export_357_from_pak(client_pak_dir, data_root)
+        if client_dir is not None:
+            src_357_c = find_case_insensitive(client_dir, f"maps/{PINGYUAN_DUEL_REL}")
+            copied_c += copy_missing_regions(src_357_c, dst_357_c, "_region_c.dat")
+        elif client_pak_dir is not None:
+            copied_c += export_357_from_pak(client_pak_dir, data_root)
 
         if server_dir is not None:
             src_381_s = find_case_insensitive(server_dir, f"maps/{MILIN_REL}")
@@ -342,9 +346,12 @@ def sync(
         if r["id"] in PINGYUAN_DUEL_MAPS and r["client_regions"] == 0:
             blockers.append(f"Map {r['id']} ({r['path']}): thiếu _Region_C.dat ở client")
         if r["id"] in MILIN_MAPS and (r["server_regions"] == 0 or not r["in_worldset"]):
-            blockers.append(
-                f"Map {r['id']} ({r['path']}): thiếu _Region_S.dat ở server (hiện có {r['server_regions']}/420), chưa đăng ký WorldSet.ini"
-            )
+            parts = []
+            if r["server_regions"] == 0:
+                parts.append(f"thiếu _Region_S.dat ở server (hiện có {r['server_regions']}/420)")
+            if not r["in_worldset"]:
+                parts.append("chưa đăng ký WorldSet.ini")
+            blockers.append(f"Map {r['id']} ({r['path']}): {', '.join(parts)}")
     return {
         "rows": rows,
         "copied_client": copied_c,
@@ -383,8 +390,20 @@ def main(argv: list[str] | None = None) -> int:
     for b in res["blockers"]:
         print(f"BLOCKER: {b}")
     if args.check:
-        missing_357 = [r["id"] for r in res["rows"] if r["id"] in PINGYUAN_DUEL_MAPS and r["client_regions"] == 0]
-        if missing_357:
+        bad = [
+            r["id"]
+            for r in res["rows"]
+            if r["id"] not in MILIN_MAPS
+            and (
+                not r["in_worldset"]
+                or not r["server_wor"]
+                or not r["client_wor"]
+                or r["server_regions"] == 0
+                or r["client_regions"] == 0
+            )
+        ]
+        if bad:
+            print(f"LỖI KIỂM KÊ: các map thiếu dữ liệu/WorldSet: {bad}", file=sys.stderr)
             return 1
     return 0
 

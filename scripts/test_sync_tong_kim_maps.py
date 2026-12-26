@@ -92,6 +92,61 @@ class TongKimSyncTests(unittest.TestCase):
             self.assertEqual(count, len(tk.TONG_KIM_MAPS))
             self.assertEqual(len(entries), len(tk.TONG_KIM_MAPS))
 
+    def test_resumes_partial_357_fixes_reversed_wor_and_copies_missing_wor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            cli = Path(tmp) / "client_src"
+            self._seed_data(data)
+
+            # Client .wor reversed rect should be repaired from server .wor.
+            c_wor = data / "client/maps" / f"{tk.PINGYUAN_DUEL_REL}.wor"
+            c_wor.write_text("[MAIN]\nrect=95,94,100,80\n", encoding="utf-8")
+
+            # Seed partial extraction (1 of 2 files already present).
+            existing = data / "client/maps" / tk.PINGYUAN_DUEL_REL / "v_095/095_region_c.dat"
+            existing.parent.mkdir(parents=True, exist_ok=True)
+            existing.write_bytes(fake_region())
+            for rel in ("v_095/095_region_c.dat", "v_097/099_region_c.dat"):
+                p = cli / "maps" / tk.PINGYUAN_DUEL_REL / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(fake_region())
+
+            res = tk.sync(data, client_dir=cli)
+            self.assertEqual(res["copied_client"], 1)
+            self.assertEqual(tk.parse_wor_rect(c_wor.read_bytes()), (95, 95, 100, 99))
+
+            # Missing client .wor entirely should be copied from server .wor.
+            c_wor.unlink()
+            res2 = tk.sync(data, client_dir=cli)
+            self.assertEqual(res2["copied_client"], 0)
+            self.assertTrue(c_wor.is_file())
+            self.assertEqual(tk.parse_wor_rect(c_wor.read_bytes()), (95, 95, 100, 99))
+
+    def test_check_exit_codes_for_other_maps_and_milin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            self._seed_data(data)
+            # Missing 357-359 client regions -> exit 1.
+            self.assertEqual(tk.main(["--data-root", str(data), "--check"]), 1)
+
+            # Fill 357-359 client region -> all 51 registered maps OK -> exit 0 (381-383 blocker allowed).
+            c_reg = data / "client/maps" / tk.PINGYUAN_DUEL_REL / "v_095/095_region_c.dat"
+            c_reg.parent.mkdir(parents=True, exist_ok=True)
+            c_reg.write_bytes(fake_region())
+            self.assertEqual(tk.main(["--data-root", str(data), "--check"]), 0)
+
+            # Removing a region from map 44 (one of the other 48 maps) -> exit 1.
+            (data / "server/maps/特殊用地/test_44/v_095/095_region_s.dat").unlink()
+            self.assertEqual(tk.main(["--data-root", str(data), "--check"]), 1)
+
+            # Blocker wording should omit "chưa đăng ký WorldSet.ini" if in_worldset is True.
+            ws = data / "server/maps/worldset.ini"
+            updated_ws, _ = tk.add_worlds(ws.read_bytes(), [381])
+            ws.write_bytes(updated_ws)
+            res = tk.sync(data, check_only=True)
+            b381 = next(b for b in res["blockers"] if b.startswith("Map 381 "))
+            self.assertNotIn("chưa đăng ký WorldSet.ini", b381)
+
 
 if __name__ == "__main__":
     unittest.main()
