@@ -2301,7 +2301,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             active_aura: None,
             status: crate::combat::CombatStatus::default(),
             last_move_at: None,
-            last_attack_at: None,
+            action_ready_frame: 0,
+            skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
             pk_switch_at: None,
             revenge: None,
@@ -2597,18 +2598,6 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     if let Err(msg) = crate::pk::can_attack(attacker, target, &target_key) {
         return format!("msg {msg}\nfail pk_blocked\n");
     }
-    let now_instant = Instant::now();
-    let min_interval_ms = (attacker
-        .stats
-        .attack_interval_ms(&world.player_tables, skill_id)
-        * 85
-        / 100)
-        .max(150);
-    if let Some(last) = attacker.last_attack_at {
-        if now_instant.duration_since(last).as_millis() < min_interval_ms {
-            return "fail too_fast\n".to_string();
-        }
-    }
     let skill_lv = if CharacterStats::is_basic_attack(skill_id) {
         1
     } else {
@@ -2664,10 +2653,13 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     if scene_dist(target.x, target.y, attacker.x, attacker.y) > max_range {
         return "fail too_far\n".to_string();
     }
+    if let Err(code) = attacker.check_skill_cadence(skill_id, now) {
+        return format!("fail {code}\n");
+    }
     if !attacker.stats.try_pay_skill_cost(cost_type, skill_cost) {
         return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
     }
-    attacker.last_attack_at = Some(now_instant);
+    attacker.commit_skill_timers(&world.player_tables, skill_id, now);
     if attacker.stats.move_state == MoveState::Sit {
         attacker.stats.move_state = MoveState::Stand;
     }
@@ -2993,11 +2985,8 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     }
     let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
     let interval_ms = role.stats.attack_interval_ms(&world.player_tables, skill_id);
-    let now_instant = Instant::now();
-    if role.last_attack_at.is_some_and(|last| {
-        now_instant.duration_since(last).as_millis() < (interval_ms * 85 / 100).max(150)
-    }) {
-        return "fail too_fast\n".to_string();
+    if let Err(code) = role.check_skill_cadence(skill_id, now) {
+        return format!("fail {code}\n");
     }
     let (x, y, world_id, dir) = (role.x, role.y, role.world, role.dir);
     let (tx, ty) = Some(point_ahead(x, y, dir, TRAP_AHEAD))
@@ -3030,7 +3019,7 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
         return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
     }
-    role.last_attack_at = Some(now_instant);
+    role.commit_skill_timers(&world.player_tables, skill_id, now);
     if role.stats.move_state == MoveState::Sit {
         role.stats.move_state = MoveState::Stand;
     }
@@ -4127,20 +4116,10 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         return "fail too_far\n".to_string();
                     }
                 }
-                let now_instant = Instant::now();
-                let min_interval_ms = (role
-                    .stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
-                    * 85
-                    / 100)
-                    .max(150);
-                if let Some(last) = role.last_attack_at {
-                    if now_instant.duration_since(last).as_millis() < min_interval_ms {
-                        return "fail too_fast\n".to_string();
-                    }
-                }
-                role.last_attack_at = Some(now_instant);
                 let now = world.frames.load(Ordering::Relaxed);
+                if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                    return format!("fail {code}\n");
+                }
                 let prev_temps =
                     [28, 29, 30].map(|k| role.stats.task_temps.get(&k).copied().unwrap_or(0));
                 let (cx, cy, cworld) = (role.x, role.y, role.world);
@@ -4177,6 +4156,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
                 }
+                role.commit_skill_timers(&world.player_tables, skill_id, now);
                 let attack_rating = role.stats.attack_rating_snapshot();
                 let (worn, notices) =
                     role.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
@@ -4244,20 +4224,10 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
-                let now_instant = Instant::now();
-                let min_interval_ms = (role
-                    .stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
-                    * 85
-                    / 100)
-                    .max(150);
-                if let Some(last) = role.last_attack_at {
-                    if now_instant.duration_since(last).as_millis() < min_interval_ms {
-                        return "fail too_fast\n".to_string();
-                    }
-                }
-                role.last_attack_at = Some(now_instant);
                 let now = world.frames.load(Ordering::Relaxed);
+                if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                    return format!("fail {code}\n");
+                }
                 let prev_temps = [
                     role.stats.task_temps.get(&28).copied().unwrap_or(0),
                     role.stats.task_temps.get(&29).copied().unwrap_or(0),
@@ -4297,6 +4267,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
                 }
+                role.commit_skill_timers(&world.player_tables, skill_id, now);
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }
@@ -4339,10 +4310,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
-            // Snapshot cast animation duration BEFORE applying the buff state, matching
-            // `KNpc::DoOrdinSkill` (`0x0809c160`), which computes
+            // Snapshot cast animation duration and frame cadence BEFORE applying the buff state,
+            // matching `KNpc::DoOrdinSkill` (`0x0809c160`), which computes
             // `nTotalFrame = m_CastFrame * 100 / (m_CurrentCastSpeed + 100)` before
             // `KNpc::OnSkill` (`0x0809bdb0`) -> `KSkill::Cast` activates the buff.
+            let now = world.frames.load(Ordering::Relaxed);
+            let pre_action_frames = role.stats.action_frames(&world.player_tables, skill_id).max(0) as u64;
+            let pre_delay_frames = role.stats.skill_delay_frames(&world.player_tables, skill_id);
             let cdur = role
                 .stats
                 .attack_interval_ms(&world.player_tables, skill_id)
@@ -4352,20 +4326,40 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     role.active_aura = Some((skill_id, lv));
                     "Vòng sáng hỗ trợ đang bật!".to_string()
                 } else {
+                    if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                        return format!("fail {code}\n");
+                    }
                     if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                         return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
                     }
-                if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
-                    role.pending_msgs
-                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                    role.stat_dirty = true;
-                }
+                    role.action_ready_frame = now.saturating_add(pre_action_frames);
+                    if pre_delay_frames > 0 {
+                        role.skill_next_cast_frame
+                            .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                    } else {
+                        role.skill_next_cast_frame.remove(&skill_id);
+                    }
+                    if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                        role.pending_msgs
+                            .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                        role.stat_dirty = true;
+                    }
                     role.active_aura = Some((skill_id, lv));
                     "Đã bật vòng sáng hỗ trợ!".to_string()
                 }
             } else {
+                if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                    return format!("fail {code}\n");
+                }
                 if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
+                role.action_ready_frame = now.saturating_add(pre_action_frames);
+                if pre_delay_frames > 0 {
+                    role.skill_next_cast_frame
+                        .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                } else {
+                    role.skill_next_cast_frame.remove(&skill_id);
                 }
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
@@ -4573,20 +4567,6 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
-                // Anti-cheat: enforce JX1 AttackFrame/CastFrame cadence with 15% network jitter margin.
-                let now_instant = Instant::now();
-                let min_interval_ms = (role
-                    .stats
-                    .attack_interval_ms(&world.player_tables, skill_id)
-                    * 85
-                    / 100)
-                    .max(150);
-                if let Some(last) = role.last_attack_at {
-                    if now_instant.duration_since(last).as_millis() < min_interval_ms {
-                        return "fail too_fast\n".to_string();
-                    }
-                }
-                role.last_attack_at = Some(now_instant);
                 let prev_temps = [
                     role.stats.task_temps.get(&28).copied().unwrap_or(0),
                     role.stats.task_temps.get(&29).copied().unwrap_or(0),
@@ -4693,6 +4673,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if dist > max_range {
                     return "fail too_far\n".to_string();
                 }
+                if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                    return format!("fail {code}\n");
+                }
                 let (ax, ay) = (role.x, role.y);
                 let adir = if tx != ax || ty != ay {
                     dir8_from_delta((tx - ax) as f32, (ty - ay) as f32 * 0.5)
@@ -4723,6 +4706,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
                 }
+                role.commit_skill_timers(&world.player_tables, skill_id, now);
                 if role.stats.move_state == MoveState::Sit {
                     role.stats.move_state = MoveState::Stand;
                 }

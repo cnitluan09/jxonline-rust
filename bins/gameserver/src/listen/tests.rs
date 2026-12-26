@@ -599,7 +599,8 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         active_aura: None,
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
-        last_attack_at: None,
+        action_ready_frame: 0,
+        skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
@@ -693,7 +694,8 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         active_aura: None,
         status: crate::combat::CombatStatus::default(),
         last_move_at: None,
-        last_attack_at: None,
+        action_ready_frame: 0,
+        skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
         pk_switch_at: None,
         revenge: None,
@@ -2653,7 +2655,7 @@ fn world_for_caster(skill_id: u16) -> Option<World> {
 
 fn run_cmd(world: &World, line: &str) -> String {
     // The cast cadence is tested by wall clock; these tests cast without a pause.
-    world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().last_attack_at = None;
+    world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().reset_action_timers();
     command(line, &mut Some("acc".to_string()), 1, world)
 }
 
@@ -3044,6 +3046,7 @@ fn buff_cast_pcast_uses_pre_buff_cast_speed() {
         assert_eq!(role.stats.move_state, MoveState::Stand);
         assert_eq!(role.stats.compute_equip_bonuses().cast_speed, 62);
     }
+    world.frames.fetch_add(18, Ordering::Relaxed);
     let out2 = command("cast 150", &mut Some("tr".to_string()), 1, &world);
     assert!(out2.contains("ok cast 150"), "{out2}");
     assert_eq!(pcast_cdurs(&rx, 150), vec![611]);
@@ -3056,6 +3059,7 @@ fn buff_cast_pcast_uses_pre_buff_cast_speed() {
         }
         assert_eq!(role.stats.compute_equip_bonuses().cast_speed, 0);
     }
+    world.frames.fetch_add(18, Ordering::Relaxed);
     let out3 = command("cast 150", &mut Some("tr".to_string()), 1, &world);
     assert!(out3.contains("ok cast 150"), "{out3}");
     assert_eq!(pcast_cdurs(&rx, 150), vec![1000]);
@@ -3076,6 +3080,7 @@ fn buff_cast_pcast_uses_pre_buff_cast_speed() {
         world30.accounts.lock().unwrap().get("tr").unwrap().role.as_ref().unwrap().stats.compute_equip_bonuses().cast_speed,
         81
     );
+    world30.frames.fetch_add(18, Ordering::Relaxed);
     assert!(command("cast 150", &mut Some("tr".to_string()), 1, &world30).contains("ok cast 150"));
     assert_eq!(pcast_cdurs(&rx30, 150), vec![500]);
 
@@ -3090,6 +3095,7 @@ fn buff_cast_pcast_uses_pre_buff_cast_speed() {
     cuiyan_role(&world_cy, |role| {
         assert_eq!(role.stats.compute_equip_bonuses().cast_speed, 65);
     });
+    world_cy.frames.fetch_add(18, Ordering::Relaxed);
     assert!(cast_as_cuiyan(&world_cy, 109).contains("ok cast 109"));
     assert_eq!(pcast_cdurs(&rx_cy, 109), vec![555]);
 }
@@ -3098,7 +3104,10 @@ fn buff_cast_pcast_uses_pre_buff_cast_speed() {
 fn cuiyan_heal(level: i32, start: u64, casts: usize, move_at: Option<u64>) -> Option<i32> {
     let world = cuiyan_world(269, level)?;
     world.frames.store(start, Ordering::Relaxed);
-    for _ in 0..casts {
+    for i in 0..casts {
+        if i > 0 {
+            cuiyan_role(&world, |role| role.reset_action_timers());
+        }
         let out = cast_as_cuiyan(&world, 269);
         assert!(out.contains("ok cast 269"), "{out}");
     }
@@ -3568,7 +3577,7 @@ fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
         role.stats.skills.push(crate::player::PlayerSkill { id: 318, level: 10, exp: 0 });
         role.stats.mana = mana_before;
         role.stats.fight_state = 1;
-        role.last_attack_at = None;
+        role.reset_action_timers();
         if weapon >= 0 {
             let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 1).remove(0);
             w.particular = weapon as u16;
@@ -3686,7 +3695,7 @@ fn cast_spread_angles_and_level_params_336() {
             role.stats.skills.push(crate::player::PlayerSkill { id: 125, level: lv, exp: 0 });
             role.stats.mana = 500;
             role.stats.fight_state = 1;
-            role.last_attack_at = None;
+            role.reset_action_timers();
             let mut w = ItemCatalog::make_sect_gold_weapons("丐帮", &mut || 1).remove(0);
             w.particular = weapon.max(0) as u16;
             role.stats.equipped[2] = Some(w);
@@ -3995,7 +4004,7 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
         role.stats.mana = 500;
-        role.last_attack_at = None;
+        role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: target_only_id, level: 1, exp: 0 });
     }
     let resp = command(
@@ -4031,7 +4040,7 @@ fn skill_release_delay_matches_is_reach_frame_60() {
         role.stats.fight_state = 1;
         role.stats.mana = 500;
         role.stats.mana_max = 500;
-        role.last_attack_at = None;
+        role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
         let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
         w.detail = 0;
@@ -4068,7 +4077,7 @@ fn tianren_148_start_event_spawns_192_at_target_266() {
         role.stats.fight_state = 1;
         role.stats.mana = 500;
         role.stats.mana_max = 500;
-        role.last_attack_at = None;
+        role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: 148, level: 10, exp: 0 });
     }
     let resp = command(&format!("cast 148 {tx} {ty}"), &mut acct, 1, &world);
@@ -4120,7 +4129,7 @@ fn tianren_362_vanish_event_spawns_363_at_missile_pos_266() {
             role.stats.fight_state = 1;
             role.stats.mana = 500;
             role.stats.mana_max = 500;
-            role.last_attack_at = None;
+            role.reset_action_timers();
             role.stats.skills.retain(|s| s.id != 362);
             role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: skill_lv, exp: 0 });
             // Equip a blade (detail=0, particular=1) so EqtLimit=1 passes for 362.
@@ -4178,7 +4187,7 @@ fn targeted_cast_tracks_moving_npc_at_release_frame_60() {
         role.stats.fight_state = 1;
         role.stats.mana = 500;
         role.stats.mana_max = 500;
-        role.last_attack_at = None;
+        role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
         let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
         w.detail = 0;
@@ -4488,7 +4497,7 @@ fn test_curse_aoe_hits_both_players_and_monsters() {
         let r = accounts.get_mut("enemy_near_mob").unwrap().role.as_mut().unwrap();
         r.stats.skill_states.clear();
         r.status.curses.clear();
-        accounts.get_mut("acc").unwrap().role.as_mut().unwrap().last_attack_at = None;
+        accounts.get_mut("acc").unwrap().role.as_mut().unwrap().reset_action_timers();
     }
     {
         let mut npcs = world.npcs.lock().unwrap();
@@ -4629,6 +4638,7 @@ end
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
 #[test]
 fn test_compute_run_attack_pos_stops_on_jump_obstacle() {
     let mut obs = HashMap::new();
@@ -4748,6 +4758,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
     assert!(role.stats.task_temps.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
@@ -4999,6 +5010,7 @@ end
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn shop_buy_355_allowlist_medicine_price_and_resale_base_price() {
@@ -5197,6 +5209,7 @@ end
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
@@ -5669,6 +5682,7 @@ end
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
 #[test]
 fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_handles_logout() {
     let dir = std::env::temp_dir().join(format!("jx_pidx_listen_{}", std::process::id()));
@@ -5894,6 +5908,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
 #[test]
 fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
     let dir = std::env::temp_dir().join(format!("jx_test_remarry_{}", std::process::id()));
@@ -6037,4 +6052,139 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn action_cadence_and_skill_cooldown_frame_boundaries_250() {
+    let Some(world) = world_with_role("p250") else { return };
+    // Start at frame 100 so deadlines are easy to inspect.
+    world.frames.store(100, Ordering::Relaxed);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("p250").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "天忍教".into();
+        role.stats.learn_magic(150, 20);
+        role.stats.learn_magic(131, 1);
+        (role.stats.mana_max, role.stats.mana) = (10_000, 10_000);
+        role.stats.fight_state = 1;
+        role.reset_action_timers();
+
+        // 1. Before / exact / after deadline, delay = 0 has no fake minimum cooldown.
+        role.commit_skill_timers(&world.player_tables, 53, 100);
+        let frames_53 = role.stats.action_frames(&world.player_tables, 53) as u64;
+        assert!(frames_53 > 0);
+        assert_eq!(role.action_ready_frame, 100 + frames_53);
+        assert!(!role.skill_next_cast_frame.contains_key(&53), "delay=0 must not insert fake CD");
+        assert_eq!(role.check_skill_cadence(53, 100), Err("too_fast"));
+        assert_eq!(role.check_skill_cadence(53, 100 + frames_53 - 1), Err("too_fast"));
+        assert_eq!(role.check_skill_cadence(53, 100 + frames_53), Ok(()));
+        assert_eq!(role.check_skill_cadence(53, 100 + frames_53 + 1), Ok(()));
+
+        // 2. Switching to another skill cannot bypass shared action cadence.
+        assert_eq!(role.check_skill_cadence(150, 100 + frames_53 - 1), Err("too_fast"));
+
+        // 3. Per-skill cooldown (longer than action_frames) blocks only that skill after action finishes.
+        role.reset_action_timers();
+        role.action_ready_frame = 110;
+        role.skill_next_cast_frame.insert(40, 127); // TimePerCast=27 from frame 100
+        assert_eq!(role.check_skill_cadence(40, 109), Err("too_fast"));
+        assert_eq!(role.check_skill_cadence(40, 110), Err("cooldown"));
+        assert_eq!(role.check_skill_cadence(40, 126), Err("cooldown"));
+        assert_eq!(role.check_skill_cadence(40, 127), Ok(()));
+        assert_eq!(role.check_skill_cadence(53, 110), Ok(()), "other skill is not blocked by 40's CD");
+    }
+
+    // 4. Mounted vs unmounted cooldown uses TimePerCastOnHorse vs TimePerCast.
+    let mut tables = world.player_tables.clone();
+    if let Some(def) = tables.skills.get_mut(&40) {
+        def.time_per_cast = 27;
+        def.time_per_cast_on_horse = 45;
+    }
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("p250").unwrap().role.as_mut().unwrap();
+        role.stats.horse = false;
+        assert_eq!(role.stats.skill_delay_frames(&tables, 40), 27);
+        role.stats.horse = true;
+        assert_eq!(role.stats.skill_delay_frames(&tables, 40), 45);
+        role.reset_action_timers();
+        role.commit_skill_timers(&tables, 40, 200);
+        assert_eq!(role.skill_next_cast_frame.get(&40), Some(&245));
+        assert_eq!(role.check_skill_cadence(40, 244), Err("cooldown"));
+        assert_eq!(role.check_skill_cadence(40, 245), Ok(()));
+        role.stats.horse = false;
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn spam_and_failed_casts_do_not_bypass_or_corrupt_timers_250() {
+    let Some(world) = world_with_role("sp") else { return };
+    world.frames.store(50, Ordering::Relaxed);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("sp").unwrap().role.as_mut().unwrap();
+        role.stats.faction = "天忍教".into();
+        role.stats.learn_magic(150, 20);
+        (role.stats.mana_max, role.stats.mana) = (0, 0);
+        role.stats.fight_state = 1;
+        role.reset_action_timers();
+    }
+
+    // 1. Failed cast (no mana) must NOT set timers or change mana.
+    let fail_mana = command("cast 150", &mut Some("sp".to_string()), 1, &world);
+    assert!(fail_mana.contains("fail no_mana"), "{fail_mana}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["sp"].role.as_ref().unwrap();
+        assert_eq!(role.action_ready_frame, 0);
+        assert!(role.skill_next_cast_frame.is_empty());
+        assert_eq!(role.stats.mana, 0);
+    }
+
+    // 2. Failed attack (missing target) must NOT set timers.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("sp").unwrap().role.as_mut().unwrap();
+        (role.stats.mana_max, role.stats.mana) = (10_000, 10_000);
+    }
+    let fail_missing = command("attack 999999 53", &mut Some("sp".to_string()), 1, &world);
+    assert!(fail_missing.contains("fail no_npc"), "{fail_missing}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts["sp"].role.as_ref().unwrap();
+        assert_eq!(role.action_ready_frame, 0);
+        assert!(role.skill_next_cast_frame.is_empty());
+    }
+
+    // 3. Same-frame spam on cast 150: first succeeds, second is rejected as too_fast without burning mana.
+    let ok1 = command("cast 150", &mut Some("sp".to_string()), 1, &world);
+    assert!(ok1.contains("ok cast 150"), "{ok1}");
+    let mana_after_first = world.accounts.lock().unwrap()["sp"].role.as_ref().unwrap().stats.mana;
+    let spam = command("cast 150", &mut Some("sp".to_string()), 1, &world);
+    assert!(spam.contains("fail too_fast"), "{spam}");
+    assert_eq!(
+        world.accounts.lock().unwrap()["sp"].role.as_ref().unwrap().stats.mana,
+        mana_after_first,
+        "rejected spam must not burn mana"
+    );
+
+    // 4. Advance exactly to action_ready_frame (pre-buff cast speed = 0 -> 18 frames) -> allowed again.
+    world.frames.store(67, Ordering::Relaxed);
+    assert!(command("cast 150", &mut Some("sp".to_string()), 1, &world).contains("fail too_fast"));
+    world.frames.store(68, Ordering::Relaxed);
+    assert!(command("cast 150", &mut Some("sp".to_string()), 1, &world).contains("ok cast 150"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shxt_skills_missing_on_horse_column_falls_back_to_time_per_cast_250() {
+    let Some(world) = world_with_role("horse_cd") else { return };
+    let def = world.player_tables.skill_def(40).expect("skill 40");
+    assert_eq!(def.time_per_cast, 27);
+    assert_eq!(
+        def.time_per_cast_on_horse, def.time_per_cast,
+        "missing TimePerCastOnHorse column must fall back to TimePerCast instead of 0"
+    );
 }
