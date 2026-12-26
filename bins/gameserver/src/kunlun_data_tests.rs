@@ -107,13 +107,21 @@ fn kunlun_manifest_maps_producers_and_two_way_traps() {
         (228, "战斗_鱼素真.lua"),
     ] {
         let map = &maps[&id];
-        assert!(
-            map.npcs
-                .iter()
-                .map(|n| &n.script)
-                .chain(map.objs.iter().map(|o| &o.script))
-                .any(|s| s.ends_with(suffix)),
-            "map {id} thiếu {suffix}"
-        );
+        let matches: Vec<_> = map
+            .npcs
+            .iter()
+            .map(|n| (&n.script, n.x, n.y))
+            .chain(map.objs.iter().map(|o| (&o.script, o.x, o.y)))
+            .filter(|(s, _, _)| s.ends_with(suffix))
+            .collect();
+        assert!(!matches.is_empty(), "map {id} thiếu {suffix}");
+        for (script, x, y) in matches {
+            assert!(root.exists(script), "map {id}: thiếu script {script}");
+            assert!(
+                map.real_regions
+                    .contains(&(x.div_euclid(512), y.div_euclid(1024))),
+                "map {id}: {suffix} không nằm trong vùng đã nạp"
+            );
+        }
     }
 }

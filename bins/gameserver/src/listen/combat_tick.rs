@@ -2285,6 +2285,10 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         }
                         role.stat_dirty = true;
                     } else {
+                        if npc.aggro.is_none() {
+                            npc.next_attack_tick = now + 10;
+                        }
+                        npc.aggro = Some(m.acct.clone());
                         role.pending_events.push(format!("miss {}", npc.id));
                     }
                 }
