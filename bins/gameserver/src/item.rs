@@ -2406,7 +2406,7 @@ impl ItemCatalog {
                     count: 1,
                     detail: tpl.detail,
                     particular: tpl.particular,
-                    series: 0,
+                    series: series.min(4),
                     level: level.max(1),
                     req_level: 1,
                     req_sex: None,

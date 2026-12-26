@@ -1635,3 +1635,16 @@ Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `d
 | `rank_perday.lua`, `DailyRankLadderId`, `Ladder_*`, `tsk_rank_*` | Bảng xếp hạng ngày | Bỏ / comment | Ngoài phạm vi #374 |
 | `VARV_XIAONIESHICHEN_BATCH`, `VARV_BATCH_MODEL`, `npcNhiepThiTran.lua` | Tiểu Nhiếp Thí Trần & bản vá VNG 2011 | Bỏ / comment | Đời sau SHXT |
 | `tongaward_killer`, `tongaward_challengeoutoftime` | Thưởng cống hiến bang hội | Comment tạm | Chưa có hệ thống bang hội |
+
+---
+
+## Script NPC param và rơi đồ theo tỉ lệ cho nhiệm vụ boss Sát thủ (`#541`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y`:
+
+| Hàm Lua / C++ | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `GetNpcParam` (`Lua_GetNpcScriptParam`) | `0x081d5890` | Chỉ số hợp lệ là **`1..=10`** (`0 < param && param < 0xb`), đọc `Npc[idx].m_nScriptParam[param]`. | `cb_get_npc_param` (`lua_vm/api/world.rs`), `LuaNpcInfo::params: [i32; 11]` |
+| `SetNpcParam` (`Lua_SetNpcScriptParam`) | `0x081d5350` | Chỉ số hợp lệ là **`1..=10`**, ghi `Npc[idx].m_nScriptParam[param]`. | `cb_set_npc_param` (`lua_vm/api/world.rs`), `NpcOp::SetParam` |
+| `NPCINFO_GetSeries` (`Lua_NPCINFO_GetNpcSeries`) | `0x081d5750` | Trả về ngũ hành (`m_Series`) của NPC. | `cb_npcinfo_get_series` (`lua_vm/api/world.rs`) |
+| `ITEM_DropRateItem` (`Lua_ITEM_DropItemFromRate`) | `0x0816aaa0` | Chữ ký `(nNpcIndex, nCount, szDropFile, bIgnoreLucky, nLevel, nSeries)`: tham số 4 là `bIgnoreLucky` (`BOOL`), tham số 5 là `nLevel`. | `cb_item_drop_rate_item`, `NpcOp::DropRateItem` (`listen/commands.rs`) |
